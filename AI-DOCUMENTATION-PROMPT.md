@@ -51,14 +51,34 @@ Do not invent missing entities, relationships, currency, status transitions, wor
 
 ## Required output files
 
+Write everything into one folder named after the database: `docs/db/{database}/`, where `{database}` is
+`database.name` from `docs/db/database.json` exactly as stored (for example `docs/db/SEH_Intelligence_Demo/`).
+Database-level files go directly in that folder; table files go in two subfolders.
+
+```text
+docs/db/{database}/
+  database-overview.md      database.json          database-level Markdown + UI data
+  relationships.md          relationships.json
+  business-areas.md         business-areas.json
+  db-tables/
+    {schema}.{table}.md     one detailed Markdown document per table
+  db-tables-details/
+    {schema}.{table}.json   one UI data file per table
+```
+
 Create or update:
 
-- `docs/db/generated/database-overview.md`
-- `docs/db/generated/relationships.md`
-- `docs/db/generated/business-areas.md`
-- `docs/db/generated/tables/{schema}.{table}.md` — one detailed document for every table in the supplied inventory.
-- `docs/db/generated/ui/database.json` — UI data for the whole database (see [UI data files](#ui-data-files)).
-- `docs/db/generated/ui/tables/{schema}.{table}.json` — UI data for every table in the supplied inventory.
+- `docs/db/{database}/database-overview.md`
+- `docs/db/{database}/relationships.md`
+- `docs/db/{database}/business-areas.md`
+- `docs/db/{database}/db-tables/{schema}.{table}.md` — one detailed document for every table in the supplied inventory.
+- `docs/db/{database}/database.json` — UI data for the whole database (see [UI data files](#ui-data-files)).
+- `docs/db/{database}/relationships.json` — UI data for all relationships.
+- `docs/db/{database}/business-areas.json` — UI data for the business areas.
+- `docs/db/{database}/db-tables-details/{schema}.{table}.json` — UI data for every table in the supplied inventory.
+
+Do not confuse `docs/db/{database}/database.json` (UI data written by you) with the input
+`docs/db/database.json` (written by the exporter). Never write into `docs/db/` itself.
 
 The Markdown files are the complete documentation: include all possible details. The UI data files are a
 compact, database-only view of the same facts and interpretations for the SEH_Intelligence_Platform UI.
@@ -172,7 +192,7 @@ which point to the generated Markdown.
   no Markdown.
 - Keep the content consistent with the Markdown documents.
 
-### `docs/db/generated/ui/database.json`
+### `docs/db/{database}/database.json`
 
 ```json
 {
@@ -191,15 +211,7 @@ which point to the generated Markdown.
     { "id": "database-overview", "title": "Database overview", "path": "database-overview.md", "table": null },
     { "id": "relationships", "title": "Relationships", "path": "relationships.md", "table": null },
     { "id": "business-areas", "title": "Business areas", "path": "business-areas.md", "table": null },
-    { "id": "schema.table", "title": "Table display name", "path": "tables/schema.table.md", "table": "schema.table" }
-  ],
-  "businessAreas": [
-    {
-      "name": "string",
-      "purpose": "string",
-      "evidence": "inferred",
-      "tables": ["schema.table"]
-    }
+    { "id": "schema.table", "title": "Table display name", "path": "db-tables/schema.table.md", "table": "schema.table" }
   ],
   "tables": [
     {
@@ -214,7 +226,14 @@ which point to the generated Markdown.
       "primaryKey": ["column"],
       "relatedTables": ["schema.table"]
     }
-  ],
+  ]
+}
+```
+
+### `docs/db/{database}/relationships.json`
+
+```json
+{
   "relationships": [
     {
       "name": "string | null",
@@ -232,7 +251,22 @@ which point to the generated Markdown.
 }
 ```
 
-### `docs/db/generated/ui/tables/{schema}.{table}.json`
+### `docs/db/{database}/business-areas.json`
+
+```json
+{
+  "businessAreas": [
+    {
+      "name": "string",
+      "purpose": "string",
+      "evidence": "inferred",
+      "tables": ["schema.table"]
+    }
+  ]
+}
+```
+
+### `docs/db/{database}/db-tables-details/{schema}.{table}.json`
 
 ```json
 {
@@ -288,11 +322,13 @@ which point to the generated Markdown.
 ```
 
 `documents` lists every generated Markdown file, overview documents first and then one entry per table in
-the same order as `tables`; `path` is relative to `docs/db/generated/`. Every table belongs to exactly one
-business area; use an area such as "Other" only when no grouping is defensible, and explain it in
-`business-areas.md`. `foreignKey` is `null` for columns that do not reference another table. For a relationship from a
-composite key, list every column in order. `relatedTables` in `database.json` lists confirmed and
-inferred neighbours together; `relationships` says which is which.
+the same order as `tables`; `path` is relative to `docs/db/{database}/`. Every table belongs to exactly one
+business area in `business-areas.json`, and its `businessArea` in `database.json` and in its
+`db-tables-details` file names that same area; use an area such as "Other" only when no grouping is
+defensible, and explain it in `business-areas.md`. `foreignKey` is `null` for columns that do not reference
+another table. For a relationship from a composite key, list every column in order. `relatedTables` in
+`database.json` lists confirmed and inferred neighbours together; `relationships.json` says which is which,
+and every relationship there also appears, from each side, in the two tables' `db-tables-details` files.
 
 ## Diagram requirements
 
@@ -318,11 +354,11 @@ Write complete, well-structured Markdown for business users. Use simple language
 
 ## Boundaries and completion
 
-- Modify only the requested generated Markdown documentation and UI data files under `docs/db/generated/`.
+- Modify only the requested Markdown documentation and UI data files under `docs/db/{database}/`.
 - Do not modify input JSON, this reusable prompt, the database, backend code or unrelated files.
 - Do not create a relationship discovery algorithm, application feature or test cases.
 - Use AI reasoning directly over the supplied JSON.
 - Before finishing, review coverage of all tables and columns, source consistency, relative links, Markdown fences, diagram cardinalities and privacy handling. These are documentation checks, not new test cases.
-- Check the UI data files: valid JSON, exactly the documented properties, one file per table, every table in `tables`, `documents` and exactly one business area, every column of each table present, `relatedTables` and `relationships` consistent in both directions, evidence values only `confirmed` or `inferred`, and none of the excluded content (sample values, run metadata, server names, input paths).
+- Check the UI data files: valid JSON, exactly the documented properties, one `db-tables-details` file and one `db-tables` document per table, every table in `tables`, `documents` and exactly one business area of `business-areas.json` (matching each `businessArea` value), every column of each table present, `relatedTables`, `relationships.json` and the per-table `relationships` consistent in both directions, every `documents` path existing, evidence values only `confirmed` or `inferred`, and none of the excluded content (sample values, run metadata, server names, input paths).
 - Verify that the input JSON files remain unchanged.
 - Finish with links to the generated documents and a concise summary of material findings and unresolved limitations. Report missing inputs honestly without inventing their contents.
