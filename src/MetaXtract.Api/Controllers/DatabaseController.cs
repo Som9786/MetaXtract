@@ -140,30 +140,10 @@ public sealed class DatabaseController(
             return NotGenerated();
 
         var includeData = await CanReadDataAsync();
-        var skipped = 0;
-        var buffer = new MemoryStream();
-        using (var zip = new System.IO.Compression.ZipArchive(buffer, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
-        {
-            foreach (var file in files)
-            {
-                var fullPath = store.GetListedFilePath(file.Path);
-                if (fullPath is null)
-                    continue;
-                if (IsSampleData(fullPath) && !includeData)
-                {
-                    skipped++;
-                    continue;
-                }
-                var entry = zip.CreateEntry(file.Path, System.IO.Compression.CompressionLevel.Optimal);
-                await using var source = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, useAsync: true);
-                await using var target = entry.Open();
-                await source.CopyToAsync(target, ct);
-            }
-        }
-        buffer.Position = 0;
-        Response.Headers["X-MetaXtract-Skipped"] = skipped.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var name = $"metaxtract-{Path.GetFileName(Path.TrimEndingDirectorySeparator(store.DirectoryPath))}-{DateTime.UtcNow:yyyyMMdd-HHmmss}.zip";
-        return File(buffer, "application/zip", name);
+        var (zip, skipped) = await Storage.FileArchive.CreateAsync(
+            files.Select(f => (f.Path, store.GetListedFilePath(f.Path))), path => includeData || !IsSampleData(path), ct);
+        Response.Headers[Storage.FileArchive.SkippedHeader] = skipped.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return File(zip, "application/zip", Storage.FileArchive.NameFor(store.DirectoryPath));
     }
 
     private static bool IsSampleData(string path) => path.EndsWith(".data.json", StringComparison.OrdinalIgnoreCase);
@@ -186,19 +166,54 @@ public sealed class DatabaseController(
     [HttpPost("generate")]
     [Authorize(Policy = AuthPolicies.Generate)]
     [ProducesResponseType<GenerationResult>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status503ServiceUnavailable)]
-    public async Task<IActionResult> Generate()
+    public async Task<IActionResult> Generate(
+        [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] GenerateRequest? request)
     {
         try
         {
             // Not bound to the request: a client disconnect should not abandon a half-finished run.
-            var result = await generator.GenerateAsync(lifetime.ApplicationStopping);
+            var result = await generator.GenerateAsync(request?.Tables, lifetime.ApplicationStopping);
             return Ok(result);
+        }
+        catch (TableSelectionException ex)
+        {
+            return Problem(string.Join("; ", ex.Problems) + ". Nothing was generated.", statusCode: StatusCodes.Status400BadRequest, title: "Unknown tables");
         }
         catch (GenerationInProgressException ex)
         {
             return Problem(ex.Message, statusCode: StatusCodes.Status409Conflict, title: "Generation in progress");
+        }
+        catch (DatabaseExtractionException ex)
+        {
+            return Problem(ex.Message, statusCode: StatusCodes.Status503ServiceUnavailable, title: "Database extraction failed");
+        }
+    }
+
+    /// <summary>Tables that can be documented, with row counts, read live from the database catalog.</summary>
+    /// <remarks>
+    /// Connects to the database (catalog only, read-only); requires role MetaXtract.Generator. Respects
+    /// Database:IncludeSchemas / ExcludeSchemas. "documented" marks tables that have files from an earlier run.
+    /// </remarks>
+    [HttpGet("tables/available")]
+    [Authorize(Policy = AuthPolicies.Generate)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<IActionResult> AvailableTables(CancellationToken ct)
+    {
+        try
+        {
+            var tables = await generator.ListAvailableTablesAsync(ct);
+            var index = await store.ReadIndexAsync(ct);
+            var documented = (index?.Tables ?? []).Select(t => t.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return Ok(new
+            {
+                count = tables.Count,
+                totalRows = tables.Sum(t => t.RowCount),
+                tables = tables.Select(t => new { t.Schema, t.Name, t.FullName, t.RowCount, t.ColumnCount, documented = documented.Contains(t.FullName) }),
+            });
         }
         catch (DatabaseExtractionException ex)
         {
@@ -284,3 +299,6 @@ public sealed class DatabaseController(
         "Documentation has not been generated yet. Call POST /api/database/generate first.",
         statusCode: StatusCodes.Status404NotFound, title: "Not generated");
 }
+
+/// <summary>Body of POST /api/database/generate. No body or an empty list means all tables.</summary>
+public sealed record GenerateRequest(IReadOnlyList<string>? Tables);

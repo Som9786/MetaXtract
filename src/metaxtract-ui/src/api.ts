@@ -18,6 +18,8 @@ export interface GenerationSummary {
   dataFilesFailed: number;
   warnings: string[];
   errors: GenerationError[];
+  /** Present in the last run read from database.json; tableSelection is null for a run over all tables. */
+  settings?: { tableSelection?: string[] | null };
 }
 
 export interface BackendStatus {
@@ -37,11 +39,29 @@ export interface BackendStatus {
 export interface GenerationResult extends GenerationSummary {
   runId: string;
   outputDirectory: string;
+  /** Tables this run wrote; null when it covered all tables. */
+  selectedTables: string[] | null;
+}
+
+export interface AvailableTable {
+  schema: string;
+  name: string;
+  fullName: string;
+  rowCount: number;
+  columnCount: number;
+  /** Has files from an earlier run. */
+  documented: boolean;
+}
+
+export interface AvailableTables {
+  count: number;
+  totalRows: number;
+  tables: AvailableTable[];
 }
 
 export interface GeneratedFile {
   path: string;
-  kind: 'database' | 'tableSchema' | 'tableData' | 'markdown' | 'other';
+  kind: 'database' | 'tableSchema' | 'tableData' | 'markdown' | 'aiDocument' | 'uiData' | 'other';
   sizeBytes: number;
   lastModifiedUtc: string;
 }
@@ -80,6 +100,24 @@ export interface BackendConfiguration {
   };
   security: { userName: string; passwordConfigured: boolean; sessionHours: number };
   outputDirectory: string;
+}
+
+export interface AiDocsStatus {
+  catalog: {
+    exists: boolean;
+    fileCount: number;
+    updatedUtc: string | null;
+    databaseName: string | null;
+    /** Tables documented in the AI catalog (from its database.json). */
+    tableCount: number | null;
+    outOfDate: boolean;
+    directory: string;
+  };
+  snapshot: { exists: boolean; generatedAtUtc: string | null; database: string | null };
+  agents: { command: string; name: string; tested: boolean }[];
+  unsupportedAgents: { command: string; name: string }[];
+  scriptPath: string | null;
+  promptAvailable: boolean;
 }
 
 export class ApiError extends Error {
@@ -160,15 +198,28 @@ export const api = {
   status: () => request<BackendStatus>('/api/database/status'),
   files: () => request<{ outputDirectory: string; files: GeneratedFile[] }>('/api/database/files'),
   configuration: () => request<BackendConfiguration>('/api/database/configuration'),
-  generate: () =>
-    request<GenerationResult>('/api/database/generate', post(), 'Your account is not allowed to generate snapshots.'),
+  aiDocs: () => request<AiDocsStatus>('/api/ai-docs'),
+  aiPrompt: async () => (await send('/api/ai-docs/prompt')).text(),
+  aiFiles: () => request<{ directory: string; files: GeneratedFile[] }>('/api/ai-docs/files'),
+  /** One AI documentation file; the Markdown documents need the DataReader permission (they contain sample rows). */
+  aiFileContent: async (path: string) =>
+    (await send(`/api/ai-docs/files/content?path=${encodeURIComponent(path)}`, undefined, 'Your account is not allowed to view sample data, which the AI documents contain.')).blob(),
+  /** Generates all tables, or only `tables` (schema.table) when given; other tables' files are kept. */
+  generate: (tables?: string[]) =>
+    request<GenerationResult>('/api/database/generate', post(tables?.length ? { tables } : undefined), 'Your account is not allowed to generate snapshots.'),
+  /** Tables that can be generated, read live from the database catalog (needs the Generator permission). */
+  availableTables: () => request<AvailableTables>('/api/database/tables/available', undefined, 'Your account is not allowed to generate snapshots.'),
   /** One generated file as a blob; sample-data files need the DataReader permission. */
   fileContent: async (path: string) =>
     (await send(`/api/database/files/content?path=${encodeURIComponent(path)}`, undefined, DATA_READER_REQUIRED)).blob(),
   /** All generated files as one zip; skipped = sample-data files left out for lack of the DataReader permission. */
-  archive: async () => {
-    const response = await send('/api/database/files/archive');
-    const name = /filename="?([^";]+)"?/.exec(response.headers.get('Content-Disposition') ?? '')?.[1] ?? 'metaxtract.zip';
-    return { blob: await response.blob(), name, skipped: Number(response.headers.get('X-MetaXtract-Skipped') ?? 0) };
-  },
+  archive: () => downloadZip('/api/database/files/archive'),
+  /** All AI documentation files as one zip; skipped = Markdown documents left out for lack of the DataReader permission. */
+  aiArchive: () => downloadZip('/api/ai-docs/files/archive'),
 };
+
+async function downloadZip(path: string) {
+  const response = await send(path);
+  const name = /filename="?([^";]+)"?/.exec(response.headers.get('Content-Disposition') ?? '')?.[1] ?? 'metaxtract.zip';
+  return { blob: await response.blob(), name, skipped: Number(response.headers.get('X-MetaXtract-Skipped') ?? 0) };
+}

@@ -4,11 +4,13 @@ import {
   ApiError,
   ROLES,
   setSignedOutHandler,
+  type AiDocsStatus,
   type BackendConfiguration,
   type BackendStatus,
   type GeneratedFile,
   type GenerationResult,
   type GenerationSummary,
+  type AvailableTables,
   type Session,
 } from './api';
 import { Icon, type IconName } from './icons';
@@ -33,6 +35,43 @@ function writeStorage(key: string, value: string) {
   } catch {
     /* storage unavailable: value lives in memory only */
   }
+}
+
+/** Which tables the next snapshot covers. */
+type TableMode = 'all' | 'selected';
+
+const selectionKey = (database: string) => `metaxtract.tables.${database.toLowerCase()}`;
+
+function readSelection(database: string): { mode: TableMode; tables: string[] } {
+  try {
+    const saved = JSON.parse(readStorage(selectionKey(database)) || 'null') as { mode?: string; tables?: unknown } | null;
+    const tables = Array.isArray(saved?.tables) ? saved.tables.filter((t): t is string => typeof t === 'string') : [];
+    return { mode: saved?.mode === 'selected' ? 'selected' : 'all', tables };
+  } catch {
+    return { mode: 'all', tables: [] };
+  }
+}
+
+function writeSelection(database: string, value: { mode: TableMode; tables: string[] }) {
+  writeStorage(selectionKey(database), JSON.stringify(value));
+}
+
+/**
+ * Matches typed or pasted names to available tables like the backend does: schema.table, or a bare table
+ * name when only one schema has it (case-insensitive; [brackets] and "quotes" allowed).
+ */
+function matchTableNames(text: string, tables: AvailableTables['tables']): { matched: string[]; unmatched: string[] } {
+  const matched: string[] = [];
+  const unmatched: string[] = [];
+  for (const raw of text.split(/[\n,;\t]+/).map((s) => s.trim().replace(/^[\["]+|[\]"]+$/g, '')).filter(Boolean)) {
+    const name = raw.replace('].[', '.').replace('"."', '.').toLowerCase();
+    const exact = tables.filter((t) => t.fullName.toLowerCase() === name);
+    const found = exact.length ? exact : tables.filter((t) => t.name.toLowerCase() === name);
+    if (found.length === 1) {
+      if (!matched.includes(found[0].fullName)) matched.push(found[0].fullName);
+    } else unmatched.push(found.length > 1 ? `${raw} (in ${found.length} schemas)` : raw);
+  }
+  return { matched, unmatched };
 }
 
 type Theme = 'light' | 'dark';
@@ -90,8 +129,15 @@ const KIND_LABEL: Record<GeneratedFile['kind'], string> = {
   tableSchema: 'Table schema',
   tableData: 'Sample data',
   markdown: 'AI documentation',
+  aiDocument: 'AI document',
+  uiData: 'UI data',
   other: 'Other',
 };
+
+/** Where a listed file comes from: the snapshot (data/extracted) or the AI documentation (data/catalog). */
+type FileSource = 'snapshot' | 'ai';
+const loadFile = (file: GeneratedFile, source: FileSource) =>
+  source === 'ai' ? api.aiFileContent(file.path) : api.fileContent(file.path);
 
 const PERMISSION_LABEL: Record<string, string> = {
   [ROLES.generator]: 'Generate',
@@ -357,7 +403,9 @@ function SignInForm({ configured, hint, onDone }: { configured: boolean; hint: s
 type Dialog =
   | { kind: 'guide' }
   | { kind: 'configuration' }
-  | { kind: 'preview'; file: GeneratedFile }
+  | { kind: 'preview'; file: GeneratedFile; source: FileSource }
+  | { kind: 'prompt' }
+  | { kind: 'confirmAll' }
   | null;
 
 function Workspace({
@@ -375,8 +423,16 @@ function Workspace({
   const [online, setOnline] = useState<boolean | null>(null);
   const [files, setFiles] = useState<GeneratedFile[]>([]);
   const [config, setConfig] = useState<BackendConfiguration | null>(null);
+  const [aiDocs, setAiDocs] = useState<AiDocsStatus | null>(null);
+  const [aiFiles, setAiFiles] = useState<GeneratedFile[]>([]);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<GenerationResult | null>(null);
+  // Table selection for the next run; remembered per database in this browser.
+  const [tableMode, setTableMode] = useState<TableMode>('all');
+  const [selectedTables, setSelectedTables] = useState<string[]>([]);
+  const [available, setAvailable] = useState<AvailableTables | null>(null);
+  const [availableError, setAvailableError] = useState<string | null>(null);
+  const [loadingTables, setLoadingTables] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -409,6 +465,22 @@ function Workspace({
     return () => clearInterval(timer);
   }, [refresh]);
 
+  // AI documentation status: load when the backend appears and whenever a new snapshot exists; the user
+  // refreshes it by hand after running Generate-Docs (that runs outside the app).
+  const refreshAiDocs = useCallback(async () => {
+    try {
+      const [info, list] = await Promise.all([api.aiDocs(), api.aiFiles()]);
+      setAiDocs(info);
+      setAiFiles(list.files);
+    } catch {
+      setAiDocs(null);
+      setAiFiles([]);
+    }
+  }, []);
+  useEffect(() => {
+    if (online === true) void refreshAiDocs();
+  }, [online, status?.generatedAtUtc, refreshAiDocs]);
+
   // Configuration only changes when the backend restarts: load it whenever the backend (re)appears.
   useEffect(() => {
     if (online !== true) return;
@@ -426,14 +498,64 @@ function Workspace({
   const canGenerate = online === true && mayGenerate && !busy;
   const summary: GenerationSummary | null = result ?? status?.lastGeneration ?? null;
 
-  const generate = async () => {
+  // Restore the remembered selection when the database is known (and whenever it changes).
+  const database = status?.database ?? null;
+  useEffect(() => {
+    if (!database) return;
+    const saved = readSelection(database);
+    setTableMode(saved.mode);
+    setSelectedTables(saved.tables);
+    setAvailable(null);
+  }, [database]);
+  useEffect(() => {
+    if (database) writeSelection(database, { mode: tableMode, tables: selectedTables });
+  }, [database, tableMode, selectedTables]);
+
+  const loadTables = useCallback(async (): Promise<AvailableTables | null> => {
+    setLoadingTables(true);
+    setAvailableError(null);
+    try {
+      const list = await api.availableTables();
+      setAvailable(list);
+      // Drop remembered tables that no longer exist.
+      const names = new Set(list.tables.map((t) => t.fullName.toLowerCase()));
+      setSelectedTables((sel) => {
+        const kept = sel.filter((n) => names.has(n.toLowerCase()));
+        if (kept.length < sel.length) showToast(`${sel.length - kept.length} remembered table(s) no longer exist and were unselected.`);
+        return kept;
+      });
+      return list;
+    } catch (e) {
+      setAvailableError(errorText(e));
+      return null;
+    } finally {
+      setLoadingTables(false);
+    }
+  }, [showToast]);
+
+  // The table list (also the total for the summary tiles) is read once from the database catalog when the page
+  // opens, and again after each run.
+  useEffect(() => {
+    if (online === true && mayGenerate && !available && !loadingTables && !availableError) void loadTables();
+  }, [online, mayGenerate, available, loadingTables, availableError, loadTables]);
+
+  // Generate button: a selection runs straight away; otherwise count all tables first and ask to confirm.
+  const requestGenerate = async () => {
+    if (tableMode === 'selected' && selectedTables.length > 0) return void generate(selectedTables);
+    setDialog({ kind: 'confirmAll' });
+    if (!available) await loadTables();
+  };
+
+  const generate = async (tables?: string[]) => {
     setRunning(true);
     setError(null);
     setResult(null);
     try {
-      const r = await api.generate();
+      const r = await api.generate(tables);
       setResult(r);
-      showToast(r.status === 'Succeeded' ? `Snapshot generated: ${r.tableCount} tables.` : `Snapshot finished: ${r.status}.`);
+      const scope = r.selectedTables ? `${r.tableCount} selected table${r.tableCount === 1 ? '' : 's'}` : `all ${r.tableCount} tables`;
+      showToast(r.status === 'Succeeded' ? `Snapshot generated for ${scope}.` : `Snapshot finished (${r.status}) for ${scope}.`);
+      if (available) void loadTables();
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -442,24 +564,25 @@ function Workspace({
     }
   };
 
-  const scrollTo = (id: 'generate' | 'files' | 'source') =>
+  const scrollTo = (id: 'generate' | 'files' | 'source' | 'ai-docs' | 'ai-files') =>
     document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
-  const downloadFile = async (file: GeneratedFile) => {
+  const downloadFile = async (file: GeneratedFile, source: FileSource = 'snapshot') => {
     try {
-      saveBlob(await api.fileContent(file.path), fileName(file.path));
+      saveBlob(await loadFile(file, source), fileName(file.path));
     } catch (e) {
       showToast(errorText(e));
     }
   };
 
-  const downloadAll = async () => {
+  const downloadAll = async (source: FileSource) => {
     try {
-      const { blob, name, skipped } = await api.archive();
+      const { blob, name, skipped } = source === 'ai' ? await api.aiArchive() : await api.archive();
       saveBlob(blob, name);
+      const what = source === 'ai' ? 'AI document' : 'sample-data file';
       showToast(
         skipped > 0
-          ? `Downloaded zip without ${skipped} sample-data file${skipped === 1 ? '' : 's'} (your account cannot view sample data).`
+          ? `Downloaded zip without ${skipped} ${what}${skipped === 1 ? '' : 's'} (your account cannot view sample data).`
           : 'Downloaded all files as a zip.',
       );
     } catch (e) {
@@ -496,9 +619,6 @@ function Workspace({
         <main className="main">
           <div className="intro">
             <div>
-              <p className="eyebrow">
-                <Icon name="lightning" style={{ width: 14, height: 14 }} /> DATABASE SNAPSHOTS
-              </p>
               <h1>Database snapshot workspace</h1>
               <p className="lead">Extract metadata and sanitized sample data into AI-ready files.</p>
               <nav className="quick-links" aria-label="Jump to section">
@@ -506,16 +626,29 @@ function Workspace({
                   Generate snapshot
                 </button>
                 <button type="button" className="btn ghost small" onClick={() => scrollTo('files')}>
-                  Generated files{files.length ? ` (${files.length})` : ''}
+                  Extracted DB files{files.length ? ` (${files.length})` : ''}
                 </button>
                 <button type="button" className="btn ghost small" onClick={() => scrollTo('source')}>
                   Database connection
+                </button>
+                <button type="button" className="btn ghost small" onClick={() => scrollTo('ai-docs')}>
+                  AI documentation{aiDocs?.catalog.outOfDate ? ' (out of date)' : ''}
+                </button>
+                <button type="button" className="btn ghost small" onClick={() => scrollTo('ai-files')}>
+                  AI catalog files{aiFiles.length ? ` (${aiFiles.length})` : ''}
                 </button>
               </nav>
             </div>
           </div>
 
-          <Metrics status={status} files={files} />
+          <Metrics
+            status={status}
+            files={files}
+            aiDocs={aiDocs}
+            aiFiles={aiFiles}
+            available={available}
+            lastSelection={result ? result.selectedTables : (status?.lastGeneration?.settings?.tableSelection ?? null)}
+          />
 
           <div className="columns">
             <div>
@@ -526,24 +659,55 @@ function Workspace({
                 canGenerate={canGenerate}
                 hasFiles={status?.hasGeneratedFiles === true}
                 error={error}
-                onGenerate={() => void generate()}
+                outputDirectory={config?.outputDirectory ?? status?.outputDirectory}
+                onGenerate={() => void requestGenerate()}
+                tableMode={tableMode}
+                onTableMode={setTableMode}
+                selectedTables={selectedTables}
+                onSelectedTables={setSelectedTables}
+                available={available}
+                availableError={availableError}
+                loadingTables={loadingTables}
+                onReloadTables={() => void loadTables()}
                 onHelp={() => setDialog({ kind: 'guide' })}
-              />
-              {summary && <RunCard summary={summary} isNew={result !== null} runId={result?.runId ?? status?.generationRunId ?? null} />}
-            </div>
-            <div>
-              <ConnectionCard
-                status={status}
-                config={config}
-                onDetails={() => setDialog({ kind: 'configuration' })}
                 onCopy={(p) => void copyPath(p)}
               />
+              {summary && (
+                <RunCard summary={summary} isNew={result !== null} runId={result?.runId ?? status?.generationRunId ?? null} selectedTables={result?.selectedTables ?? null} />
+              )}
+              <AiDocsCard
+                info={aiDocs}
+                online={online}
+                onRefresh={() => void refreshAiDocs().then(() => showToast('AI documentation status refreshed.'))}
+                onViewPrompt={() => setDialog({ kind: 'prompt' })}
+                onCopy={(text) => void copyPath(text)}
+              />
+            </div>
+            <div>
+              <ConnectionCard status={status} config={config} />
               <FilesCard
+                id="files"
+                title="Extracted DB files"
+                hint="The snapshot MetaXtract read from the database (data\extracted)"
+                emptyTitle="No files yet"
+                emptyText="Generate a snapshot to extract the database metadata and sanitized samples."
                 files={files}
-                mayViewData={mayViewData}
-                onPreview={(file) => setDialog({ kind: 'preview', file })}
+                isLocked={(f) => f.kind === 'tableData' && !mayViewData}
+                onPreview={(file) => setDialog({ kind: 'preview', file, source: 'snapshot' })}
                 onDownload={(file) => void downloadFile(file)}
-                onDownloadAll={() => void downloadAll()}
+                onDownloadAll={() => void downloadAll('snapshot')}
+              />
+              <FilesCard
+                id="ai-files"
+                title="AI-generated catalog files"
+                hint="Business documentation and UI data written by the AI agent (data\catalog)"
+                emptyTitle="No AI files yet"
+                emptyText="Run Generate-Docs (see AI documentation) to create the catalog from the snapshot."
+                files={aiFiles}
+                isLocked={(f) => f.kind === 'aiDocument' && !mayViewData}
+                onPreview={(file) => setDialog({ kind: 'preview', file, source: 'ai' })}
+                onDownload={(file) => void downloadFile(file, 'ai')}
+                onDownloadAll={() => void downloadAll('ai')}
               />
             </div>
           </div>
@@ -552,8 +716,26 @@ function Workspace({
 
       {dialog?.kind === 'guide' && <GuideDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === 'configuration' && <ConfigurationDialog config={config} online={online} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'prompt' && <PromptDialog onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'confirmAll' && (
+        <ConfirmAllDialog
+          available={available}
+          loading={loadingTables}
+          error={availableError}
+          onCancel={() => setDialog(null)}
+          onConfirm={() => {
+            setDialog(null);
+            void generate();
+          }}
+        />
+      )}
       {dialog?.kind === 'preview' && (
-        <PreviewDialog file={dialog.file} onClose={() => setDialog(null)} onDownload={() => void downloadFile(dialog.file)} />
+        <PreviewDialog
+          file={dialog.file}
+          source={dialog.source}
+          onClose={() => setDialog(null)}
+          onDownload={() => void downloadFile(dialog.file, dialog.source)}
+        />
       )}
       {toast && (
         <div className="toast" role="status">
@@ -628,38 +810,95 @@ function StatusPill({ online, busy }: { online: boolean | null; busy: boolean })
   );
 }
 
-function Metrics({ status, files }: { status: BackendStatus | null; files: GeneratedFile[] }) {
-  const json = files.filter((f) => f.kind !== 'markdown').length;
-  const md = files.length - json;
+/** "Today 17:27" or "16/10/2026 09:03": short date-time for the summary tiles. */
+function formatWhen(iso: string): string {
+  return `${formatRelativeDay(iso)} ${formatTime(iso)}`;
+}
+
+function Metrics({
+  status,
+  files,
+  aiDocs,
+  aiFiles,
+  available,
+  lastSelection,
+}: {
+  status: BackendStatus | null;
+  files: GeneratedFile[];
+  aiDocs: AiDocsStatus | null;
+  aiFiles: GeneratedFile[];
+  available: AvailableTables | null;
+  /** Tables the last snapshot run covered; null = all tables. */
+  lastSelection: string[] | null;
+}) {
+  const total = available?.count ?? null;
+  const schemas = available ? new Set(available.tables.map((t) => t.schema)).size : null;
+  const extracted = status?.tableCount ?? 0;
+  const catalog = aiDocs?.catalog;
+  const aiTables = catalog?.exists ? (catalog.tableCount ?? 0) : 0;
   const last = status?.generatedAtUtc;
   const lastStatus = status?.lastGeneration?.status;
+  const docs = aiFiles.filter((f) => f.kind === 'aiDocument').length;
+  const aiState = !catalog?.exists ? null : catalog.outOfDate ? 'Out of date' : 'Up to date';
+  // Coverage bars are measured against the live total; before it is known, against the documented tables.
+  const denominator = total ?? Math.max(extracted, aiTables, 1);
+
   return (
     <section aria-label="Database summary" className="metrics">
       <Metric
-        icon="grid"
+        icon="db"
         tone="green"
-        tag="Structure"
-        name="Tables documented"
-        value={status?.tableCount != null ? formatNumber(status.tableCount) : '—'}
-        desc={status?.tableCount != null ? (status.database ?? 'Current snapshot') : 'Awaiting first snapshot'}
+        tag="Database"
+        name="Database tables"
+        value={total != null ? formatNumber(total) : '—'}
+        desc={
+          available
+            ? `${formatNumber(available.totalRows)} rows · ${schemas} schema${schemas === 1 ? '' : 's'} · ${status?.database ?? ''}`
+            : 'Counted from the database catalog'
+        }
       />
+      <Metric icon="grid" tag="Coverage" name="Tables covered">
+        <CoverageBar label="Extraction" value={extracted} total={denominator} known={total != null} />
+        <CoverageBar label="AI catalog" value={aiTables} total={denominator} known={total != null} tone={aiState === 'Out of date' ? 'orange' : undefined} />
+      </Metric>
       <Metric
         icon="file"
-        tag="Outputs"
-        name="Generated files"
+        tag="Extraction"
+        name="Extracted DB files"
         value={formatNumber(files.length)}
-        desc={files.length ? `${json} JSON · ${md} Markdown` : 'JSON and Markdown'}
+        desc={
+          last
+            ? `${formatWhen(last)}${lastStatus ? ` · ${lastStatus}` : ''} · ${lastSelection ? `${lastSelection.length} selected` : 'all tables'}`
+            : 'Not generated yet'
+        }
       />
       <Metric
-        icon="clock"
-        tone="orange"
-        tag="Activity"
-        name="Last generated"
-        value={last ? formatTime(last) : 'Never'}
-        smaller
-        desc={last ? `${formatRelativeDay(last)}${lastStatus ? ` · ${lastStatus}` : ''}` : 'No recent run'}
+        icon="lightning"
+        tone={aiState === 'Up to date' ? 'green' : 'orange'}
+        tag="AI catalog"
+        name="AI catalog files"
+        value={catalog?.exists ? formatNumber(aiFiles.length) : '—'}
+        desc={catalog?.exists && catalog.updatedUtc ? `${formatWhen(catalog.updatedUtc)} · ${aiState} · ${docs} docs` : 'Run Generate-Docs'}
       />
     </section>
+  );
+}
+
+function CoverageBar({ label, value, total, known, tone }: { label: string; value: number; total: number; known: boolean; tone?: 'orange' }) {
+  const percent = Math.min(100, Math.round((value / Math.max(total, 1)) * 100));
+  return (
+    <div className="coverage">
+      <div className="coverage-head">
+        <span>{label}</span>
+        <strong>
+          {formatNumber(value)}
+          {known && <span> / {formatNumber(total)}</span>}
+        </strong>
+      </div>
+      <div className="coverage-bar" role="progressbar" aria-label={`${label} coverage`} aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
+        <span className={tone} style={{ width: `${percent}%` }} />
+      </div>
+    </div>
   );
 }
 
@@ -671,14 +910,17 @@ function Metric({
   value,
   desc,
   smaller,
+  children,
 }: {
   icon: IconName;
   tone?: 'green' | 'orange';
   tag: string;
   name: string;
-  value: string;
-  desc: string;
+  value?: string;
+  desc?: string;
   smaller?: boolean;
+  /** Custom body instead of value and description. */
+  children?: ReactNode;
 }) {
   return (
     <div className="metric">
@@ -689,12 +931,16 @@ function Metric({
         <span className="metric-tag">{tag}</span>
       </div>
       <div className="metric-name">{name}</div>
-      <div className={`metric-val${smaller ? ' smaller' : ''}`} title={value}>
-        {value}
-      </div>
-      <div className="metric-desc" title={desc}>
-        {desc}
-      </div>
+      {children ?? (
+        <>
+          <div className={`metric-val${smaller ? ' smaller' : ''}`} title={value}>
+            {value}
+          </div>
+          <div className="metric-desc" title={desc}>
+            {desc}
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -708,10 +954,21 @@ function GenerateCard(props: {
   canGenerate: boolean;
   hasFiles: boolean;
   error: string | null;
+  outputDirectory: string | null | undefined;
   onGenerate: () => void;
   onHelp: () => void;
+  onCopy: (path: string) => void;
+  tableMode: TableMode;
+  onTableMode: (mode: TableMode) => void;
+  selectedTables: string[];
+  onSelectedTables: (tables: string[]) => void;
+  available: AvailableTables | null;
+  availableError: string | null;
+  loadingTables: boolean;
+  onReloadTables: () => void;
 }) {
-  const { online, mayGenerate, busy, canGenerate, hasFiles, error } = props;
+  const { online, mayGenerate, busy, canGenerate, hasFiles, error, tableMode, selectedTables } = props;
+  const selectionCount = tableMode === 'selected' ? selectedTables.length : 0;
 
   const [ready, title, text] =
     online === null
@@ -724,7 +981,13 @@ function GenerateCard(props: {
             ? [false, 'Your account cannot generate', 'You can view the files, but this account is not allowed to generate.']
             : [true, 'Ready to generate', 'Existing files are kept if the database cannot be read.'];
 
-  const label = busy ? 'Generating…' : hasFiles ? 'Regenerate snapshot' : 'Generate snapshot';
+  const label = busy
+    ? 'Generating…'
+    : selectionCount > 0
+      ? `Generate ${selectionCount} table${selectionCount === 1 ? '' : 's'}`
+      : hasFiles
+        ? 'Regenerate snapshot'
+        : 'Generate snapshot';
 
   return (
     <section className="card" id="generate" aria-labelledby="generate-title">
@@ -749,8 +1012,22 @@ function GenerateCard(props: {
             </button>
           )}
         </div>
+        {mayGenerate && online === true && (
+          <TableScope
+            mode={tableMode}
+            onMode={props.onTableMode}
+            selected={selectedTables}
+            onSelected={props.onSelectedTables}
+            available={props.available}
+            error={props.availableError}
+            loading={props.loadingTables}
+            onReload={props.onReloadTables}
+            disabled={busy}
+          />
+        )}
         <FormError error={error} />
-        <div className="section-footer">
+        <PathBox label="Output folder" path={props.outputDirectory} onCopy={props.onCopy} />
+        <div className="section-footer generate-footer">
           <span className="foot-info">
             <Icon name="shield" /> Read-only access. Sample values are sanitized before they are written.
           </span>
@@ -764,7 +1041,242 @@ function GenerateCard(props: {
   );
 }
 
-function RunCard({ summary, isNew, runId }: { summary: GenerationSummary; isNew: boolean; runId: string | null }) {
+/** "All tables" or a searchable checklist of tables (with paste) for the next snapshot. */
+function TableScope({
+  mode,
+  onMode,
+  selected,
+  onSelected,
+  available,
+  error,
+  loading,
+  onReload,
+  disabled,
+}: {
+  mode: TableMode;
+  onMode: (mode: TableMode) => void;
+  selected: string[];
+  onSelected: (tables: string[]) => void;
+  available: AvailableTables | null;
+  error: string | null;
+  loading: boolean;
+  onReload: () => void;
+  disabled: boolean;
+}) {
+  const [search, setSearch] = useState('');
+  const [paste, setPaste] = useState('');
+  // Result of the last paste: found names stay highlighted in the list until the next paste or Clear.
+  const [pasteResult, setPasteResult] = useState<{ matched: string[]; unmatched: string[] } | null>(null);
+  const pasted = useMemo(() => new Set((pasteResult?.matched ?? []).map((n) => n.toLowerCase())), [pasteResult]);
+  const listRef = useRef<HTMLUListElement>(null);
+  const isSelected = useMemo(() => new Set(selected.map((s) => s.toLowerCase())), [selected]);
+  const shown = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const all = available?.tables ?? [];
+    return q ? all.filter((t) => t.fullName.toLowerCase().includes(q)) : all;
+  }, [available, search]);
+
+  const toggle = (fullName: string) =>
+    onSelected(isSelected.has(fullName.toLowerCase()) ? selected.filter((s) => s.toLowerCase() !== fullName.toLowerCase()) : [...selected, fullName]);
+  const selectShown = () => onSelected([...selected, ...shown.map((t) => t.fullName).filter((n) => !isSelected.has(n.toLowerCase()))]);
+  const applyPaste = () => {
+    if (!available) return;
+    const { matched, unmatched } = matchTableNames(paste, available.tables);
+    onSelected([...selected, ...matched.filter((n) => !isSelected.has(n.toLowerCase()))]);
+    setPasteResult({ matched, unmatched });
+    setSearch(''); // make sure the highlighted rows are visible
+    if (!unmatched.length) setPaste('');
+  };
+  const clearAll = () => {
+    onSelected([]);
+    setPasteResult(null);
+  };
+
+  // Bring the first pasted table into view after a paste.
+  useEffect(() => {
+    if (pasted.size) listRef.current?.querySelector('li.pasted')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [pasted]);
+  const selectedRows = (available?.tables ?? []).filter((t) => isSelected.has(t.fullName.toLowerCase())).reduce((n, t) => n + t.rowCount, 0);
+
+  return (
+    <div className="table-scope">
+      <div className="scope-head">
+        <span className="field-label">Tables</span>
+        <div className="segmented" role="radiogroup" aria-label="Tables to generate">
+          {(['all', 'selected'] as const).map((m) => (
+            <button key={m} type="button" role="radio" aria-checked={mode === m} className={mode === m ? 'on' : ''} disabled={disabled} onClick={() => onMode(m)}>
+              {m === 'all' ? 'All tables' : 'Selected tables'}
+            </button>
+          ))}
+        </div>
+        <span className="scope-summary">
+          {mode === 'all'
+            ? available
+              ? `${formatNumber(available.count)} tables · ${formatNumber(available.totalRows)} rows`
+              : 'Every table in the database'
+            : `${formatNumber(selected.length)} of ${available ? formatNumber(available.count) : '…'} selected${selected.length ? ` · ${formatNumber(selectedRows)} rows` : ''}`}
+        </span>
+      </div>
+
+      {mode === 'selected' && (
+        <div className="table-picker">
+          {error ? (
+            <div className="inline-error" role="alert">
+              <Icon name="alert" />
+              <span>
+                Could not load the tables: {error}{' '}
+                <button type="button" className="text-action" onClick={onReload}>
+                  Try again
+                </button>
+              </span>
+            </div>
+          ) : !available ? (
+            <p className="muted-text">{loading ? 'Loading tables from the database…' : 'Tables are loaded when needed.'}</p>
+          ) : (
+            <>
+              <div className="picker-toolbar">
+                <div className="file-search">
+                  <Icon name="search" />
+                  <input aria-label="Search tables" placeholder="Search tables..." value={search} onChange={(e) => setSearch(e.target.value)} />
+                </div>
+                <button type="button" className="text-action" onClick={selectShown} disabled={disabled || shown.length === 0}>
+                  Select {search ? 'shown' : 'all'}
+                </button>
+                <button type="button" className="text-action" onClick={clearAll} disabled={disabled || selected.length === 0}>
+                  Clear
+                </button>
+              </div>
+              {shown.length === 0 ? (
+                <p className="no-match">No tables match that search.</p>
+              ) : (
+                <ul className="picker-list" ref={listRef}>
+                  {shown.map((t) => (
+                    <li key={t.fullName} className={pasted.has(t.fullName.toLowerCase()) ? 'pasted' : undefined}>
+                      <label className={isSelected.has(t.fullName.toLowerCase()) ? 'checked' : ''}>
+                        <input type="checkbox" checked={isSelected.has(t.fullName.toLowerCase())} disabled={disabled} onChange={() => toggle(t.fullName)} />
+                        <span className="picker-name">
+                          <span className="picker-schema">{t.schema}.</span>
+                          {t.name}
+                        </span>
+                        <span className="picker-meta">
+                          {formatNumber(t.rowCount)} rows · {t.columnCount} cols
+                        </span>
+                        {pasted.has(t.fullName.toLowerCase()) && <span className="picker-tag pasted-tag">pasted</span>}
+                        {t.documented && <span className="picker-tag">has files</span>}
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <details className="picker-paste">
+                <summary>Paste table names</summary>
+                <textarea
+                  rows={3}
+                  placeholder={'dbo.Orders\ndbo.Customers, Invoices'}
+                  value={paste}
+                  onChange={(e) => setPaste(e.target.value)}
+                  aria-label="Table names, one per line or separated by commas"
+                />
+                {pasteResult && (
+                  <div className="paste-result" role="status">
+                    <span className="paste-summary">
+                      {pasteResult.matched.length} found and selected
+                      {pasteResult.unmatched.length > 0 && `, ${pasteResult.unmatched.length} not found`}
+                    </span>
+                    <div className="chips">
+                      {pasteResult.matched.map((n) => (
+                        <span key={n} className="chip ok">
+                          <Icon name="check" />
+                          {n}
+                        </span>
+                      ))}
+                      {pasteResult.unmatched.map((n) => (
+                        <span key={n} className="chip bad">
+                          <Icon name="close" />
+                          {n}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div className="picker-paste-foot">
+                  <span className="muted-text">One per line or comma-separated; schema optional when unique.</span>
+                  <button type="button" className="btn secondary small" onClick={applyPaste} disabled={disabled || !paste.trim()}>
+                    Select these
+                  </button>
+                </div>
+              </details>
+              <p className="muted-text picker-note">
+                Only the selected tables are read and rewritten; files of other tables stay as they are.
+                {selected.length === 0 && ' With nothing selected, Generate asks to confirm all tables.'}
+              </p>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ConfirmAllDialog({
+  available,
+  loading,
+  error,
+  onCancel,
+  onConfirm,
+}: {
+  available: AvailableTables | null;
+  loading: boolean;
+  error: string | null;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <Modal title="Generate all tables?" subtitle="No tables are selected, so the snapshot covers the whole database." onClose={onCancel}>
+      {loading && !available ? (
+        <p className="muted-text">Counting tables in the database…</p>
+      ) : available ? (
+        <div className="confirm-count">
+          <div>
+            <strong>{formatNumber(available.count)}</strong>
+            <span>tables</span>
+          </div>
+          <div>
+            <strong>{formatNumber(available.totalRows)}</strong>
+            <span>rows (catalog estimate)</span>
+          </div>
+        </div>
+      ) : (
+        <FormError error={`The tables could not be counted${error ? `: ${error}` : ''}. You can still generate all tables.`} />
+      )}
+      <p className="muted-text">
+        MetaXtract reads every table's structure and up to the configured number of sanitized sample rows, then rewrites all
+        files. Large databases can take several minutes. To limit the run, cancel and choose <em>Selected tables</em>.
+      </p>
+      <div className="modal-foot">
+        <button type="button" className="btn secondary" onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="button" className="btn primary" onClick={onConfirm} disabled={loading && !available}>
+          <Icon name="play" />
+          Generate {available ? `all ${formatNumber(available.count)} tables` : 'all tables'}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function RunCard({
+  summary,
+  isNew,
+  runId,
+  selectedTables,
+}: {
+  summary: GenerationSummary;
+  isNew: boolean;
+  runId: string | null;
+  selectedTables: string[] | null;
+}) {
   const ok = summary.status === 'Succeeded';
   const issues = summary.errors.length + summary.warnings.length;
   return (
@@ -776,6 +1288,11 @@ function RunCard({ summary, isNew, runId }: { summary: GenerationSummary; isNew:
             {formatDateTime(summary.completedAtUtc)}
             {runId && <> · <code>{runId}</code></>}
           </p>
+          {selectedTables && (
+            <p className="hint run-scope" title={selectedTables.join(', ')}>
+              Selected tables only: {selectedTables.join(', ')}. Other tables kept their earlier files.
+            </p>
+          )}
         </div>
         <span className={`run-badge${ok ? ' ok' : ''}`}>{summary.status}</span>
       </div>
@@ -820,22 +1337,177 @@ function RunCard({ summary, isNew, runId }: { summary: GenerationSummary; isNew:
   );
 }
 
-// ---- Connection ----
+// ---- AI documentation ----
 
-function ConnectionCard({
-  status,
-  config,
-  onDetails,
+function AiDocsCard({
+  info,
+  online,
+  onRefresh,
+  onViewPrompt,
   onCopy,
 }: {
-  status: BackendStatus | null;
-  config: BackendConfiguration | null;
-  onDetails: () => void;
-  onCopy: (path: string) => void;
+  info: AiDocsStatus | null;
+  online: boolean | null;
+  onRefresh: () => void;
+  onViewPrompt: () => void;
+  onCopy: (text: string) => void;
 }) {
+  const c = info?.catalog;
+  const snapshotDone = info?.snapshot.exists === true;
+  const docsDone = c?.exists === true;
+  const upToDate = docsDone && !c.outOfDate;
+
+  const [tone, title, text] = !info
+    ? ['wait', online === false ? 'Backend is offline' : 'Checking…', 'The status appears when the backend responds.']
+    : !snapshotDone
+      ? ['todo', 'Generate a snapshot first', 'The AI documentation is written from the snapshot files.']
+      : !docsDone
+        ? ['todo', 'Not generated yet', 'Run Generate-Docs to write the business documentation.']
+        : c.outOfDate
+          ? ['todo', 'Out of date', 'The snapshot is newer than the AI documentation. Run Generate-Docs again.']
+          : ['ok', 'Up to date', `${c.fileCount} files, listed under AI-generated catalog files.`];
+
+  // Step state: done, current (the next thing to do) or upcoming.
+  const steps: { title: string; text: string; state: 'done' | 'current' | 'upcoming' }[] = [
+    {
+      title: 'Snapshot',
+      text: snapshotDone ? formatDateTime(info?.snapshot.generatedAtUtc) : 'Generate above',
+      state: snapshotDone ? 'done' : 'current',
+    },
+    {
+      title: 'Generate-Docs',
+      text: docsDone ? formatDateTime(c.updatedUtc) : 'Run on this machine',
+      state: upToDate ? 'done' : snapshotDone ? 'current' : 'upcoming',
+    },
+    {
+      title: 'Checked',
+      text: upToDate ? 'Passed, up to date' : 'Script checks the result',
+      state: upToDate ? 'done' : 'upcoming',
+    },
+  ];
+  const command = info?.scriptPath ?? 'Generate-Docs.bat';
+
+  return (
+    <section className="card ai-card" id="ai-docs" aria-labelledby="ai-docs-title">
+      <div className="card-head">
+        <div>
+          <h2 id="ai-docs-title">AI documentation</h2>
+          <p className="hint">An AI agent turns the snapshot into business documentation and UI data.</p>
+        </div>
+        <span className={`ai-badge ${tone}`}>
+          <span className="dot" />
+          {title}
+        </span>
+      </div>
+      <div className="card-body">
+        <p className="ai-status-text">{text}</p>
+
+        <ol className="ai-track" aria-label="Progress">
+          {steps.map((s, i) => (
+            <li key={s.title} className={`ai-step ${s.state}`}>
+              <span className="ai-step-no">{s.state === 'done' ? <Icon name="check" /> : i + 1}</span>
+              <span className="ai-step-text">
+                <strong>{s.title}</strong>
+                <small>{s.text}</small>
+              </span>
+            </li>
+          ))}
+        </ol>
+
+        <div className="ai-run">
+          <div className="ai-run-head">
+            <strong>Run on this machine</strong>
+            <span>Pick an agent with the arrow keys and Enter; wait for "passed all checks".</span>
+          </div>
+          <div className="path-box command-box">
+            <code title={command}>{command}</code>
+            <button type="button" aria-label="Copy command" title="Copy command" onClick={() => onCopy(command)}>
+              <Icon name="copy" />
+            </button>
+          </div>
+        </div>
+
+        <div className="ai-agents">
+          <span className="data-label">Agents found</span>
+          {!info ? (
+            <span className="muted-text">—</span>
+          ) : info.agents.length === 0 ? (
+            <span className="muted-text">None. Install and sign in to Claude Code (claude) or Codex CLI (codex).</span>
+          ) : (
+            <div className="chips">
+              {info.agents.map((a) => (
+                <span key={a.command} className={`chip${a.tested ? ' ok' : ''}`} title={`${a.name} (${a.tested ? 'tested' : 'untested'})`}>
+                  {a.tested && <Icon name="check" />}
+                  {a.name}
+                  <code>{a.command}</code>
+                </span>
+              ))}
+              {info.unsupportedAgents.map((a) => (
+                <span key={a.command} className="chip muted" title="Installed, but not supported by Generate-Docs">
+                  {a.name}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <details className="ai-details">
+          <summary>Data sharing and output</summary>
+          <div className="security-note">
+            <Icon name="shield" />
+            <span>
+              The snapshot (structure and sanitized sample rows; masked values stay masked) and the prompt are sent to the
+              chosen agent's provider, using the model configured for that agent on this machine. Make sure that is allowed
+              for this database.
+            </span>
+          </div>
+          <PathBox label="AI documentation folder" path={c?.directory} onCopy={onCopy} />
+        </details>
+
+        <div className="section-footer ai-footer">
+          <button type="button" className="text-action" onClick={onRefresh}>
+            Refresh status
+          </button>
+          <button type="button" className="btn secondary small" onClick={onViewPrompt} disabled={!info?.promptAvailable}>
+            <Icon name="file" />
+            View prompt
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function PromptDialog({ onClose }: { onClose: () => void }) {
+  const [text, setText] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .aiPrompt()
+      .then((t) => !cancelled && setText(t))
+      .catch((e) => !cancelled && setError(errorText(e)));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return (
+    <Modal title="AI documentation prompt" subtitle="AI-DOCUMENTATION-PROMPT.md: exactly what Generate-Docs gives the agent." onClose={onClose} wide>
+      {error ? <FormError error={error} /> : text === null ? <p className="muted-text">Loading…</p> : <pre>{text}</pre>}
+      <div className="modal-foot">
+        <button type="button" className="btn secondary" onClick={onClose}>
+          Close
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+// ---- Connection ----
+
+function ConnectionCard({ status, config }: { status: BackendStatus | null; config: BackendConfiguration | null }) {
   const c = config?.connection;
   const server = c?.server ?? status?.server;
-  const output = config?.outputDirectory ?? status?.outputDirectory;
   return (
     <section className="card" id="source" aria-labelledby="source-title">
       <div className="card-head">
@@ -843,9 +1515,6 @@ function ConnectionCard({
           <h2 id="source-title">Database connection</h2>
           <p className="hint">Current settings (read-only)</p>
         </div>
-        <button type="button" className="text-action" onClick={onDetails}>
-          All settings <Icon name="arrow" />
-        </button>
       </div>
       <div className="card-body">
         <div className="source-top">
@@ -872,19 +1541,27 @@ function ConnectionCard({
           <Detail label="Access" value={c ? (c.readOnly ? 'Read-only' : 'Read/write') : '—'} />
           <Detail label="Timeout" value={config ? `${config.extraction.commandTimeoutSeconds} s` : '—'} />
         </dl>
-        <div className="output-head">
-          <span>Output folder</span>
-        </div>
-        <div className="path-box">
-          <code title={output ?? undefined}>{output ?? '—'}</code>
-          {output && (
-            <button type="button" aria-label="Copy output path" title="Copy output path" onClick={() => onCopy(output)}>
-              <Icon name="copy" />
-            </button>
-          )}
-        </div>
       </div>
     </section>
+  );
+}
+
+/** A folder path with a copy button. */
+function PathBox({ label, path, onCopy }: { label: string; path: string | null | undefined; onCopy: (path: string) => void }) {
+  return (
+    <>
+      <div className="output-head">
+        <span>{label}</span>
+      </div>
+      <div className="path-box">
+        <code title={path ?? undefined}>{path ?? '—'}</code>
+        {path && (
+          <button type="button" aria-label={`Copy ${label.toLowerCase()}`} title={`Copy ${label.toLowerCase()}`} onClick={() => onCopy(path)}>
+            <Icon name="copy" />
+          </button>
+        )}
+      </div>
+    </>
   );
 }
 
@@ -900,14 +1577,24 @@ function Detail({ label, value, mono }: { label: string; value: ReactNode; mono?
 // ---- Files ----
 
 function FilesCard({
+  id,
+  title,
+  hint,
+  emptyTitle,
+  emptyText,
   files,
-  mayViewData,
+  isLocked,
   onPreview,
   onDownload,
   onDownloadAll,
 }: {
+  id: string;
+  title: string;
+  hint: string;
+  emptyTitle: string;
+  emptyText: string;
   files: GeneratedFile[];
-  mayViewData: boolean;
+  isLocked: (file: GeneratedFile) => boolean;
   onPreview: (file: GeneratedFile) => void;
   onDownload: (file: GeneratedFile) => void;
   onDownloadAll: () => void;
@@ -919,11 +1606,11 @@ function FilesCard({
   }, [files, search]);
 
   return (
-    <section className="card" id="files" aria-labelledby="files-title">
+    <section className="card" id={id} aria-labelledby={`${id}-title`}>
       <div className="file-head">
         <div>
-          <h2 id="files-title">Generated files</h2>
-          <p className="hint">Review and download your snapshot output</p>
+          <h2 id={`${id}-title`}>{title}</h2>
+          <p className="hint">{hint}</p>
         </div>
       </div>
       {files.length === 0 ? (
@@ -931,64 +1618,24 @@ function FilesCard({
           <div className="empty-illustration">
             <Icon name="folder" />
           </div>
-          <h3>No files yet</h3>
-          <p>Generated JSON and Markdown files will appear here.</p>
+          <h3>{emptyTitle}</h3>
+          <p>{emptyText}</p>
         </div>
       ) : (
         <div className="file-list">
           <div className="file-toolbar">
             <div className="file-search">
               <Icon name="search" />
-              <input
-                aria-label="Search generated files"
-                placeholder="Search files..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
+              <input aria-label={`Search ${title.toLowerCase()}`} placeholder="Search files..." value={search} onChange={(e) => setSearch(e.target.value)} />
             </div>
           </div>
           {filtered.length === 0 ? (
             <p className="no-match">No files match that search.</p>
           ) : (
             <ul className="file-rows">
-              {filtered.map((f) => {
-                const locked = f.kind === 'tableData' && !mayViewData;
-                const lockedHint = 'Your account cannot view sample data';
-                return (
-                  <li className="file-row" key={f.path}>
-                    <span className={`file-type ${f.kind === 'markdown' ? 'md' : ''}`}>{f.kind === 'markdown' ? 'MD' : 'JSON'}</span>
-                    <div className="file-main">
-                      <b title={f.path}>{fileName(f.path)}</b>
-                      <span>
-                        {KIND_LABEL[f.kind]}
-                        {locked && <Icon name="lock" className="inline-icon" />}
-                        {f.path.includes('/') && <> · {f.path.slice(0, f.path.lastIndexOf('/'))}</>} · {formatDateTime(f.lastModifiedUtc)}
-                      </span>
-                    </div>
-                    <span className="file-size">{formatSize(f.sizeBytes)}</span>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title={locked ? lockedHint : `Preview ${fileName(f.path)}`}
-                      aria-label={`Preview ${fileName(f.path)}`}
-                      disabled={locked}
-                      onClick={() => onPreview(f)}
-                    >
-                      <Icon name="eye" />
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title={locked ? lockedHint : `Download ${fileName(f.path)}`}
-                      aria-label={`Download ${fileName(f.path)}`}
-                      disabled={locked}
-                      onClick={() => onDownload(f)}
-                    >
-                      <Icon name="down" />
-                    </button>
-                  </li>
-                );
-              })}
+              {filtered.map((f) => (
+                <FileRow key={f.path} file={f} locked={isLocked(f)} onPreview={onPreview} onDownload={onDownload} />
+              ))}
             </ul>
           )}
           <div className="mini-foot">
@@ -1002,6 +1649,56 @@ function FilesCard({
         </div>
       )}
     </section>
+  );
+}
+
+/** One file with type badge, details, size, preview and download (snapshot and AI documentation lists). */
+function FileRow({
+  file: f,
+  locked,
+  onPreview,
+  onDownload,
+}: {
+  file: GeneratedFile;
+  locked: boolean;
+  onPreview: (file: GeneratedFile) => void;
+  onDownload: (file: GeneratedFile) => void;
+}) {
+  const lockedHint = 'Your account cannot view sample data';
+  const isMarkdown = f.path.toLowerCase().endsWith('.md');
+  return (
+    <li className="file-row">
+      <span className={`file-type ${isMarkdown ? 'md' : ''}`}>{isMarkdown ? 'MD' : 'JSON'}</span>
+      <div className="file-main">
+        <b title={f.path}>{fileName(f.path)}</b>
+        <span>
+          {KIND_LABEL[f.kind]}
+          {locked && <Icon name="lock" className="inline-icon" />}
+          {f.path.includes('/') && <> · {f.path.slice(0, f.path.lastIndexOf('/'))}</>} · {formatDateTime(f.lastModifiedUtc)}
+        </span>
+      </div>
+      <span className="file-size">{formatSize(f.sizeBytes)}</span>
+      <button
+        type="button"
+        className="icon-btn"
+        title={locked ? lockedHint : `Preview ${fileName(f.path)}`}
+        aria-label={`Preview ${f.path}`}
+        disabled={locked}
+        onClick={() => onPreview(f)}
+      >
+        <Icon name="eye" />
+      </button>
+      <button
+        type="button"
+        className="icon-btn"
+        title={locked ? lockedHint : `Download ${fileName(f.path)}`}
+        aria-label={`Download ${f.path}`}
+        disabled={locked}
+        onClick={() => onDownload(f)}
+      >
+        <Icon name="down" />
+      </button>
+    </li>
   );
 }
 
@@ -1058,7 +1755,12 @@ function GuideDialog({ onClose }: { onClose: () => void }) {
           name is <code>admin</code> unless you change <code>UserName</code>), then restart MetaXtract and sign in.
         </li>
         <li>
-          <strong>Generate.</strong> Select <em>Generate snapshot</em>. The files appear under <em>Generated files</em>.
+          <strong>Generate.</strong> Select <em>Generate snapshot</em>. The files appear under <em>Extracted DB files</em>.
+        </li>
+        <li>
+          <strong>Optional: AI documentation.</strong> Run <code>Generate-Docs.bat</code> in the MetaXtract folder to have an
+          installed AI agent write business documentation into <code>data\catalog</code>. The <em>AI documentation</em> card
+          on this page shows the steps, the agents found and whether the documentation is up to date.
         </li>
       </ol>
       <div className="security-note">
@@ -1173,14 +1875,13 @@ function ConfigSection({ title, children }: { title: string; children: ReactNode
   );
 }
 
-function PreviewDialog({ file, onClose, onDownload }: { file: GeneratedFile; onClose: () => void; onDownload: () => void }) {
+function PreviewDialog({ file, source, onClose, onDownload }: { file: GeneratedFile; source: FileSource; onClose: () => void; onDownload: () => void }) {
   const [content, setContent] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    api
-      .fileContent(file.path)
+    loadFile(file, source)
       .then((blob) => blob.text())
       .then((text) => {
         if (cancelled) return;
@@ -1198,7 +1899,7 @@ function PreviewDialog({ file, onClose, onDownload }: { file: GeneratedFile; onC
     return () => {
       cancelled = true;
     };
-  }, [file.path]);
+  }, [file, source]);
 
   const truncated = content !== null && content.length > PREVIEW_LIMIT;
   return (

@@ -66,11 +66,14 @@ foreach ($unused in 'appsettings.Development.json', 'web.config', 'MetaXtract.Ap
 }
 
 # 3. Run-only scripts and instructions (scripts\Deploy-Start.bat -> Start.bat, ...)
-Write-Host '==> Add Start/Stop scripts and README.md' -ForegroundColor Cyan
+Write-Host '==> Add Start/Stop scripts, README.md and the AI documentation prompt' -ForegroundColor Cyan
 Get-ChildItem $PSScriptRoot -Filter 'Deploy-*' -File | ForEach-Object {
     Copy-Item $_.FullName (Join-Path $output ($_.Name -replace '^Deploy-', '')) -Force
 }
 Copy-Item (Join-Path $root 'DEPLOYMENT.md') (Join-Path $output 'README.md') -Force
+# AI documentation: the prompt plus the script that runs an installed AI agent on it.
+Copy-Item (Join-Path $root 'AI-DOCUMENTATION-PROMPT.md') $output -Force
+foreach ($f in 'Generate-Docs.bat', 'Generate-Docs.ps1') { Copy-Item (Join-Path $PSScriptRoot $f) $output -Force }
 # data\extracted receives the generated files; data\catalog holds the AI documentation, if any.
 New-Item -ItemType Directory -Path (Join-Path $output 'data\extracted') -Force | Out-Null
 if ($IncludeData) {

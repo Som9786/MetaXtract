@@ -80,15 +80,21 @@ public sealed class DocumentStore
     /// or null. Rejects rooted paths, '..' segments and hidden or temp files, so nothing outside the
     /// output folder can be read.
     /// </summary>
-    public string? GetListedFilePath(string relativePath)
+    public string? GetListedFilePath(string relativePath) => ResolveFileUnder(DirectoryPath, relativePath);
+
+    /// <summary>
+    /// Full path of an existing file inside <paramref name="directory"/> for a '/'-separated relative path, or
+    /// null. Rejects rooted paths, '..' and hidden segments, so nothing outside the directory can be read.
+    /// </summary>
+    public static string? ResolveFileUnder(string directory, string relativePath)
     {
         if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath) || relativePath.Contains(':'))
             return null;
         var segments = relativePath.Split('/', '\\');
         if (segments.Any(s => s.Length == 0 || s.StartsWith('.')))
             return null;
-        var root = Path.TrimEndingDirectorySeparator(DirectoryPath) + Path.DirectorySeparatorChar;
-        var full = Path.GetFullPath(Path.Combine(DirectoryPath, Path.Combine(segments)));
+        var root = Path.TrimEndingDirectorySeparator(directory) + Path.DirectorySeparatorChar;
+        var full = Path.GetFullPath(Path.Combine(directory, Path.Combine(segments)));
         return full.StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(full) ? full : null;
     }
 
@@ -186,4 +192,10 @@ public sealed class IndexMeta
 {
     public DateTime GeneratedAtUtc { get; init; }
     public string? GenerationRunId { get; init; }
+    public IndexSource? Source { get; init; }
+}
+
+public sealed class IndexSource
+{
+    public string? Database { get; init; }
 }

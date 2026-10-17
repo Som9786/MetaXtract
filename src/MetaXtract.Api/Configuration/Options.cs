@@ -43,6 +43,12 @@ public sealed class DocumentationOptions
     /// <summary>Output folder. Relative paths are resolved against the application content root.</summary>
     public string OutputDirectory { get; set; } = "data/extracted";
 
+    /// <summary>
+    /// Folder of the AI documentation written by Generate-Docs (read-only for the app). Relative paths are
+    /// resolved against the application content root.
+    /// </summary>
+    public string CatalogDirectory { get; set; } = "data/catalog";
+
     /// <summary>Include trigger source code in table JSON.</summary>
     public bool IncludeModuleDefinitions { get; set; } = true;
 

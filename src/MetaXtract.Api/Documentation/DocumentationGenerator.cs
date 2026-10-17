@@ -13,6 +13,16 @@ public sealed class GenerationInProgressException() : Exception("A documentation
 
 public sealed class DatabaseExtractionException(string message, Exception inner) : Exception(message, inner);
 
+/// <summary>Some requested table names do not match exactly one available table; nothing was written.</summary>
+public sealed class TableSelectionException(IReadOnlyList<string> problems)
+    : Exception("Table selection: " + string.Join("; ", problems))
+{
+    public IReadOnlyList<string> Problems { get; } = problems;
+}
+
+/// <summary>A table that can be documented (its schema passes Database:IncludeSchemas / ExcludeSchemas).</summary>
+public sealed record AvailableTable(string Schema, string Name, string FullName, long RowCount, int ColumnCount);
+
 public sealed record GenerationResult(
     string RunId,
     string Status,
@@ -25,7 +35,9 @@ public sealed record GenerationResult(
     int DataFilesWritten,
     int DataFilesFailed,
     IReadOnlyList<GenerationError> Errors,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    /// <summary>The tables this run wrote, or null when it covered all tables.</summary>
+    IReadOnlyList<string>? SelectedTables = null);
 
 /// <summary>
 /// Orchestrates one generation run: read the catalog, then write per-table schema and data files,
@@ -49,13 +61,18 @@ public sealed class DocumentationGenerator(
 
     public bool IsRunning => _gate.CurrentCount == 0;
 
-    public async Task<GenerationResult> GenerateAsync(CancellationToken ct)
+    /// <summary>Generates files for all tables, or only for <paramref name="selectedTables"/> when given.</summary>
+    /// <remarks>
+    /// A selection writes only those tables' files and keeps the other documented tables from earlier runs;
+    /// unknown or ambiguous names are rejected before anything is written.
+    /// </remarks>
+    public async Task<GenerationResult> GenerateAsync(IReadOnlyCollection<string>? selectedTables, CancellationToken ct)
     {
         if (!await _gate.WaitAsync(0, ct))
             throw new GenerationInProgressException();
         try
         {
-            return await RunAsync(ct);
+            return await RunAsync(selectedTables is { Count: > 0 } ? selectedTables : null, ct);
         }
         finally
         {
@@ -63,7 +80,63 @@ public sealed class DocumentationGenerator(
         }
     }
 
-    private async Task<GenerationResult> RunAsync(CancellationToken ct)
+    public Task<GenerationResult> GenerateAsync(CancellationToken ct) => GenerateAsync(null, ct);
+
+    /// <summary>Tables that can be documented, read from the database catalog (read-only; nothing is written).</summary>
+    public async Task<IReadOnlyList<AvailableTable>> ListAvailableTablesAsync(CancellationToken ct)
+    {
+        var snapshot = await ReadCatalogAsync(providerFactory.Create(), "table list", ct);
+        return snapshot.Tables.Where(t => IncludeSchema(t.Schema))
+            .Select(t => new AvailableTable(t.Schema, t.Name, t.FullName, t.RowCount, t.Columns.Count))
+            .OrderBy(t => t.FullName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>
+    /// Matches requested names ("schema.table", or "table" when only one schema has it; case-insensitive) to
+    /// available tables. Throws <see cref="TableSelectionException"/> listing every name that does not match.
+    /// </summary>
+    public static List<TableInfo> ResolveSelection(IEnumerable<TableInfo> available, IEnumerable<string> requested)
+    {
+        var tables = available.ToList();
+        var result = new List<TableInfo>();
+        var problems = new List<string>();
+        foreach (var raw in requested.Select(r => r.Trim().Trim('[', ']', '"')).Where(r => r.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var name = raw.Replace("].[", ".").Replace("\".\"", ".");
+            var exact = tables.Where(t => string.Equals(t.FullName, name, StringComparison.OrdinalIgnoreCase)).ToList();
+            var matches = exact.Count > 0 ? exact
+                : tables.Where(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (matches.Count == 1)
+            {
+                if (!result.Contains(matches[0]))
+                    result.Add(matches[0]);
+            }
+            else if (matches.Count == 0)
+                problems.Add($"'{raw}' was not found");
+            else
+                problems.Add($"'{raw}' is ambiguous ({string.Join(", ", matches.Select(m => m.FullName))}); use schema.table");
+        }
+        if (problems.Count > 0)
+            throw new TableSelectionException(problems);
+        return result;
+    }
+
+    private async Task<CatalogSnapshot> ReadCatalogAsync(IDatabaseProvider provider, string purpose, CancellationToken ct)
+    {
+        try
+        {
+            return await provider.ReadCatalogAsync(ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Catalog extraction failed ({Purpose}); existing files were left untouched", purpose);
+            throw new DatabaseExtractionException(
+                $"Could not read the database catalog ({ex.GetType().Name}: {ex.Message}). Existing JSON files were preserved.", ex);
+        }
+    }
+
+    private async Task<GenerationResult> RunAsync(IReadOnlyCollection<string>? selection, CancellationToken ct)
     {
         var started = DateTime.UtcNow;
         var stopwatch = Stopwatch.StartNew();
@@ -71,20 +144,12 @@ public sealed class DocumentationGenerator(
         var provider = providerFactory.Create();
         logger.LogInformation("Generation {RunId} started using {Provider}", runId, provider.ProviderType);
 
-        CatalogSnapshot snapshot;
-        try
-        {
-            snapshot = await provider.ReadCatalogAsync(ct);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger.LogError(ex, "Catalog extraction failed for run {RunId}; existing files were left untouched", runId);
-            throw new DatabaseExtractionException(
-                $"Could not read the database catalog ({ex.GetType().Name}: {ex.Message}). Existing JSON files were preserved.", ex);
-        }
+        var snapshot = await ReadCatalogAsync(provider, $"run {runId}", ct);
 
         var previousIndex = await store.ReadIndexAsync(ct);
-        var tables = snapshot.Tables.Where(t => IncludeSchema(t.Schema)).ToList();
+        var availableTables = snapshot.Tables.Where(t => IncludeSchema(t.Schema)).ToList();
+        var tables = selection is null ? availableTables : ResolveSelection(availableTables, selection);
+        var selectedNames = selection is null ? null : tables.Select(t => t.FullName).ToList();
         var tablesByName = snapshot.Tables.ToDictionary(t => t.FullName, StringComparer.OrdinalIgnoreCase);
         var incoming = snapshot.Tables.SelectMany(t => t.ForeignKeys)
             .ToLookup(fk => $"{fk.ReferencedSchema}.{fk.ReferencedTable}", StringComparer.OrdinalIgnoreCase);
@@ -173,10 +238,28 @@ public sealed class DocumentationGenerator(
             });
         }
 
+        // A partial run keeps the other tables documented by earlier runs: their files are left as they were and
+        // they stay listed in database.json while they still exist and their schema file is present.
+        var documentedTables = tables;
+        if (selectedNames is not null && previousIndex is not null)
+        {
+            var written = tableEntries.Select(e => e.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var available = availableTables.Select(t => t.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var kept = previousIndex.Tables
+                .Where(e => !written.Contains(e.FullName) && available.Contains(e.FullName) && store.Exists(e.Files.Schema))
+                .ToList();
+            tableEntries.AddRange(kept);
+            sensitiveTotal += kept.Sum(e => e.SensitiveColumnCount);
+            var documented = tableEntries.Select(e => e.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            documentedTables = availableTables.Where(t => documented.Contains(t.FullName)).ToList();
+            var order = documentedTables.Select((t, i) => (t.FullName, i)).ToDictionary(x => x.FullName, x => x.i, StringComparer.OrdinalIgnoreCase);
+            tableEntries = tableEntries.OrderBy(e => order[e.FullName]).ToList();
+        }
+
         var completed = DateTime.UtcNow;
         var status = errors.Count == 0 ? "Succeeded" : "CompletedWithErrors";
         var databaseDoc = BuildDatabaseDocument(Meta(DocumentTypes.Database, new() { ["tableSchema"] = "{schema}.{table}.json", ["tableData"] = "{schema}.{table}.data.json" }),
-            snapshot, tables, tableEntries, sensitiveTotal, new GenerationInfo
+            snapshot, documentedTables, tableEntries, sensitiveTotal, new GenerationInfo
             {
                 StartedAtUtc = started,
                 CompletedAtUtc = completed,
@@ -193,6 +276,8 @@ public sealed class DocumentationGenerator(
                     ["exactRowCounts"] = databaseOptions.Value.ExactRowCounts,
                     ["maskTokensStableAcrossRuns"] = sanitizer.StableTokens,
                     ["freeTextScrubbing"] = sanitizer.ScrubEnabled,
+                    // null = all tables; otherwise the tables this run wrote (others kept from earlier runs).
+                    ["tableSelection"] = selectedNames,
                 },
                 TableCount = tables.Count,
                 SchemaFilesWritten = schemaWritten,
@@ -203,7 +288,8 @@ public sealed class DocumentationGenerator(
             });
         await store.WriteAsync(DocumentStore.DatabaseFileName, databaseDoc, ct);
 
-        if (errors.Count == 0 && documentationOptions.Value.RemoveStaleFiles && previousIndex is not null)
+        // Only a full run decides what is stale; a partial run never deletes files.
+        if (selectedNames is null && errors.Count == 0 && documentationOptions.Value.RemoveStaleFiles && previousIndex is not null)
         {
             var current = tableEntries.SelectMany(t => new[] { t.Files.Schema, t.Files.Data }).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var stale in previousIndex.Tables.SelectMany(t => new[] { t.Files.Schema, t.Files.Data }).Where(f => !current.Contains(f)))
@@ -214,7 +300,7 @@ public sealed class DocumentationGenerator(
             runId, status, tables.Count, errors.Count, stopwatch.ElapsedMilliseconds);
 
         return new GenerationResult(runId, status, started, completed, stopwatch.ElapsedMilliseconds, store.DirectoryPath,
-            tables.Count, schemaWritten, dataWritten, dataFailed, errors, warnings);
+            tables.Count, schemaWritten, dataWritten, dataFailed, errors, warnings, selectedNames);
     }
 
     private bool IncludeSchema(string schema)

@@ -1,0 +1,407 @@
+<#
+.SYNOPSIS
+    Generates the AI documentation (data\catalog) from the MetaXtract export (data\extracted) with an AI
+    coding agent installed on this machine, then checks the result.
+.DESCRIPTION
+    Shows the supported agents that are installed (arrow keys + Enter), runs the chosen one without
+    interaction on AI-DOCUMENTATION-PROMPT.md, and validates data\catalog: expected files, JSON format,
+    coverage of every table and column, consistency, links and privacy. Fails if the agent changed
+    anything outside data\catalog or changed the export.
+
+    Works from the repository (scripts\Generate-Docs.ps1) and from a published package (Generate-Docs.ps1
+    next to MetaXtract.Api.exe). The export and prompt are sent to the chosen agent's provider.
+.EXAMPLE
+    .\Generate-Docs.ps1
+.EXAMPLE
+    .\Generate-Docs.ps1 -Agent claude
+.EXAMPLE
+    .\Generate-Docs.ps1 -List
+#>
+[CmdletBinding()]
+param(
+    # Skip the menu and use this agent command (for example claude or codex).
+    [string]$Agent,
+    # Only list the agents found on this machine.
+    [switch]$List,
+    # Only validate the existing data\catalog.
+    [switch]$CheckOnly,
+    # Do not ask for confirmation before sending the export to the agent.
+    [switch]$Yes,
+    [switch]$NoPause
+)
+
+$ErrorActionPreference = 'Stop'
+
+# ---- Locations: repository (script in scripts\) or package (script next to the exe) ----
+$root = @($PSScriptRoot, (Split-Path $PSScriptRoot -Parent)) |
+    Where-Object { Test-Path (Join-Path $_ 'AI-DOCUMENTATION-PROMPT.md') } | Select-Object -First 1
+$extracted = if ($root) { Join-Path $root 'data\extracted' }
+$catalog = if ($root) { Join-Path $root 'data\catalog' }
+$stateFile = Join-Path $env:LOCALAPPDATA 'MetaXtract\generate-docs.json'
+
+# The instruction given to every agent. No double quotes: it is passed on stdin or as one argument.
+$instruction = @'
+Follow AI-DOCUMENTATION-PROMPT.md in the current folder exactly and completely.
+Read the prompt and the files in data/extracted/ only; do not use any other knowledge or files.
+Write the output only to data/catalog/ (create it if needed; replace files from an earlier run).
+Do not create, change or delete any file outside data/catalog/, and never change data/extracted/.
+Do not ask questions; there is nobody to answer. Finish with a short summary of what you wrote.
+'@
+
+# ---- Supported agents: how to run each one without interaction ----
+# Tested = verified with this script. Others follow the agent's documented non-interactive mode.
+$agents = @(
+    [pscustomobject]@{ Command = 'claude'; Name = 'Claude Code'; Tested = $true; Stdin = $true; Args = {
+        @('-p', '--permission-mode', 'dontAsk', '--no-session-persistence',
+          # Edit(path) rules cover every file-writing tool; nothing else may write.
+          '--allowedTools', 'Read Glob Grep Edit(./data/catalog/**)',
+          '--disallowedTools', 'Bash PowerShell WebFetch WebSearch') } }
+    [pscustomobject]@{ Command = 'codex'; Name = 'Codex CLI'; Tested = $false; Stdin = $true; Args = {
+        @('exec', '--sandbox', 'workspace-write', '--skip-git-repo-check', '--ephemeral', '--color', 'never', '-') } }
+    [pscustomobject]@{ Command = 'gemini'; Name = 'Gemini CLI'; Tested = $false; Stdin = $false; Args = {
+        @('--approval-mode', 'auto_edit', '-p', $instruction) } }
+    [pscustomobject]@{ Command = 'qwen'; Name = 'Qwen Code'; Tested = $false; Stdin = $false; Args = {
+        @('--approval-mode', 'auto_edit', '-p', $instruction) } }
+    [pscustomobject]@{ Command = 'copilot'; Name = 'GitHub Copilot CLI'; Tested = $false; Stdin = $false; Args = {
+        @('-p', $instruction, '--allow-all-tools') } }
+    [pscustomobject]@{ Command = 'cursor-agent'; Name = 'Cursor'; Tested = $false; Stdin = $false; Args = {
+        @('-p', $instruction, '--force') } }
+    [pscustomobject]@{ Command = 'opencode'; Name = 'OpenCode'; Tested = $false; Stdin = $false; Args = {
+        @('run', $instruction) } }
+)
+# Known agents without a supported non-interactive setup here: listed as "installed, not supported".
+$otherAgents = [ordered]@{
+    'agy' = 'Antigravity'; 'alquimia' = 'Alquimia AI'; 'amp' = 'Amp'; 'auggie' = 'Auggie CLI'; 'bob' = 'IBM Bob'
+    'cline' = 'Cline'; 'codebuddy' = 'CodeBuddy'; 'command-code' = 'Command Code'; 'devin' = 'Devin for Terminal'
+    'droid' = 'Factory Droid'; 'firebender' = 'Firebender'; 'forge' = 'Forge'; 'goose' = 'Goose'; 'grok' = 'Grok Build'
+    'hermes' = 'Hermes Agent'; 'junie' = 'Junie'; 'kilocode' = 'Kilo Code'; 'kimi' = 'Kimi Code'; 'kiro-cli' = 'Kiro CLI'
+    'lingma' = 'Lingma'; 'omp' = 'Oh My Pi'; 'aider' = 'Aider'
+}
+
+function Find-Agents {
+    $found = foreach ($a in $agents) {
+        $cmd = Get-Command $a.Command -CommandType Application, ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cmd) { $a | Add-Member -NotePropertyName Path -NotePropertyValue $cmd.Source -PassThru -Force }
+    }
+    $other = foreach ($k in $otherAgents.Keys) {
+        if (Get-Command $k -CommandType Application, ExternalScript -ErrorAction SilentlyContinue) {
+            [pscustomobject]@{ Command = $k; Name = $otherAgents[$k] }
+        }
+    }
+    @{ Supported = @($found); Unsupported = @($other) }
+}
+
+function Read-State {
+    try { if (Test-Path $stateFile) { return Get-Content $stateFile -Raw | ConvertFrom-Json } } catch { }
+    [pscustomobject]@{ lastAgent = $null }
+}
+
+function Save-State([string]$agentCommand) {
+    try {
+        New-Item -ItemType Directory -Path (Split-Path $stateFile) -Force | Out-Null
+        @{ lastAgent = $agentCommand } | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
+    } catch { }
+}
+
+function Show-Menu($items, $unsupported, [int]$selected) {
+    $label = { param($i) "{0}  ({1}){2}" -f $i.Command, $i.Name, $(if ($i.Tested) { '' } else { '  - untested' }) }
+    $interactive = -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected
+    Write-Host ''
+    Write-Host '  Choose the AI agent to generate the documentation:' -ForegroundColor Cyan
+    Write-Host ''
+    if (-not $interactive) {
+        for ($i = 0; $i -lt $items.Count; $i++) { Write-Host ("  {0}. {1}" -f ($i + 1), (& $label $items[$i])) }
+        foreach ($u in $unsupported) { Write-Host ("     {0}  ({1})  - installed, not supported" -f $u.Command, $u.Name) -ForegroundColor DarkGray }
+        $answer = Read-Host "  Number (Enter = $($selected + 1))"
+        if ([string]::IsNullOrWhiteSpace($answer)) { return $items[$selected] }
+        $n = 0
+        if ([int]::TryParse($answer, [ref]$n) -and $n -ge 1 -and $n -le $items.Count) { return $items[$n - 1] }
+        return $null
+    }
+
+    # Reserve the lines first so the menu can be redrawn in place even when the console scrolls.
+    $lines = $items.Count + $unsupported.Count + 2
+    1..$lines | ForEach-Object { Write-Host '' }
+    $top = [Math]::Max(0, [Console]::CursorTop - $lines)
+    $draw = {
+        [Console]::SetCursorPosition(0, $top)
+        for ($i = 0; $i -lt $items.Count; $i++) {
+            $text = & $label $items[$i]
+            if ($i -eq $selected) { Write-Host ("  > " + $text).PadRight(70) -ForegroundColor Cyan }
+            else { Write-Host ("    " + $text).PadRight(70) }
+        }
+        foreach ($u in $unsupported) { Write-Host ("    {0}  ({1})  - installed, not supported" -f $u.Command, $u.Name).PadRight(70) -ForegroundColor DarkGray }
+        Write-Host ''
+        Write-Host '  Up/Down to move, Enter to start, Esc to cancel'.PadRight(70) -ForegroundColor DarkGray
+    }
+    & $draw
+    while ($true) {
+        $key = [Console]::ReadKey($true)
+        switch ($key.Key) {
+            'UpArrow' { $selected = ($selected - 1 + $items.Count) % $items.Count; & $draw }
+            'DownArrow' { $selected = ($selected + 1) % $items.Count; & $draw }
+            'Enter' { return $items[$selected] }
+            'Escape' { return $null }
+        }
+    }
+}
+
+# ---- Snapshots to prove what changed ----
+$skipDirs = '\\(\.git|node_modules|bin|obj|publish|wwwroot|\.vs|\.claude|data\\catalog)(\\|$)'
+function Get-Snapshot {
+    $map = @{}
+    Get-ChildItem $root -Recurse -File -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName.Substring($root.Length) -notmatch $skipDirs -and $_.Name -notlike '*.log' -and $_.Name -notlike 'generate-docs-*.txt' } |
+        ForEach-Object { $map[$_.FullName.Substring($root.Length + 1)] = "$($_.Length)|$($_.LastWriteTimeUtc.Ticks)" }
+    $map
+}
+function Compare-Snapshot($before, $after) {
+    $changed = @()
+    foreach ($k in $after.Keys) { if (-not $before.ContainsKey($k)) { $changed += "added: $k" } elseif ($before[$k] -ne $after[$k]) { $changed += "changed: $k" } }
+    foreach ($k in $before.Keys) { if (-not $after.ContainsKey($k)) { $changed += "deleted: $k" } }
+    $changed | Sort-Object
+}
+function Get-InputHashes {
+    $h = @{}
+    Get-ChildItem $extracted -File | ForEach-Object { $h[$_.Name] = (Get-FileHash $_.FullName -Algorithm SHA256).Hash }
+    $h
+}
+
+# ---- Validation of data\catalog (the prompt's completion checks) ----
+function Test-Catalog {
+    $problems = New-Object System.Collections.Generic.List[string]
+    $ok = { param($cond, $msg) if (-not $cond) { $problems.Add($msg) } }
+    $read = { param($p) Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json }
+    $props = { param($o) ($o.PSObject.Properties.Name | Sort-Object) -join ',' }
+
+    if (-not (Test-Path $catalog)) { return @('data\catalog does not exist') }
+    $src = & $read (Join-Path $extracted 'database.json')
+    $srcTables = [ordered]@{}
+    foreach ($t in $src.tables) { $srcTables[$t.fullName] = & $read (Join-Path $extracted $t.files.schema) }
+    $ids = @($srcTables.Keys)
+    $nameOf = {
+        param($id)
+        $table = $id.Substring($id.IndexOf('.') + 1)
+        $clash = @($ids | Where-Object { $_.Substring($_.IndexOf('.') + 1) -ieq $table }).Count -gt 1
+        $(if ($clash) { $id } else { $table }).ToLowerInvariant()
+    }
+
+    # Exact file list
+    $expected = @('database.json', 'relationships.json', 'business-areas.json', 'database-overview.md', 'relationships.md', 'business-areas.md') +
+        @($ids | ForEach-Object { "tables/$(& $nameOf $_).json" }) + @($ids | ForEach-Object { "documentation/$(& $nameOf $_).md" })
+    $actual = @(Get-ChildItem $catalog -Recurse -File | ForEach-Object { $_.FullName.Substring($catalog.Length + 1).Replace('\', '/') })
+    foreach ($f in $actual) { & $ok ($expected -contains $f) "unexpected file: $f" }
+    foreach ($f in $expected) { & $ok ($actual -contains $f) "missing file: $f" }
+
+    # JSON parses
+    $json = @{}
+    foreach ($f in $actual | Where-Object { $_ -like '*.json' }) {
+        try { $json[$f] = & $read (Join-Path $catalog $f) } catch { $problems.Add("invalid JSON: $f") }
+    }
+    $db = $json['database.json']; $areas = $json['business-areas.json']; $rels = $json['relationships.json']
+    if ($db -and $areas -and $rels) {
+        & $ok ((& $props $db) -eq 'counts,database,documents,tables') 'database.json: properties'
+        & $ok ((& $props $areas) -eq 'businessAreas') 'business-areas.json: properties'
+        & $ok ((& $props $rels) -eq 'relationships') 'relationships.json: properties'
+        $s = $src.summary
+        $expectCounts = @{ schemas = $s.schemaCount; tables = $s.tableCount; columns = $s.columnCount; rows = $s.totalRows; relationships = $s.relationshipCount
+            indexes = $s.indexCount; views = $s.viewCount; procedures = $s.procedureCount; functions = $s.functionCount; triggers = $s.triggerCount }
+        foreach ($k in $expectCounts.Keys) { & $ok ($db.counts.$k -eq $expectCounts[$k]) "database.json: count $k" }
+        & $ok ((@($db.tables | ForEach-Object id) -join ',') -eq ($ids -join ',')) 'database.json: tables do not match the export'
+        & $ok (@($rels.relationships).Count -eq @($src.relationships).Count) 'relationships.json: count'
+        foreach ($d in $db.documents) {
+            & $ok ((& $props $d) -eq 'id,path,table,title') "document $($d.id): properties"
+            & $ok (Test-Path (Join-Path $catalog $d.path)) "document path missing: $($d.path)"
+        }
+        foreach ($t in $db.tables) {
+            & $ok ((& $props $t) -eq 'businessArea,columnCount,detailsPath,id,name,primaryKey,purpose,relatedTables,rowCount,rowCountExact,schema') "table $($t.id): properties"
+            & $ok ($t.detailsPath -eq "tables/$(& $nameOf $t.id).json") "table $($t.id): detailsPath"
+            $st = $srcTables[$t.id]
+            if (-not $st) { continue }
+            & $ok ($t.rowCount -eq $st.table.rowCount -and $t.columnCount -eq @($st.columns).Count) "table $($t.id): counts"
+            $inAreas = @($areas.businessAreas | Where-Object { $_.tables -contains $t.id })
+            & $ok ($inAreas.Count -eq 1 -and $inAreas[0].name -eq $t.businessArea) "table $($t.id): business area"
+            & $ok (@($db.documents | Where-Object { $_.table -eq $t.id -and $_.path -eq "documentation/$(& $nameOf $t.id).md" }).Count -eq 1) "table $($t.id): document entry"
+            $detail = $json[$t.detailsPath]
+            if (-not $detail) { continue }
+            & $ok ($detail.id -eq $t.id -and $detail.businessArea -eq $t.businessArea) "$($t.detailsPath): id or business area"
+            & $ok ((@($detail.columns | ForEach-Object name) -join ',') -eq (@($st.columns | ForEach-Object name) -join ',')) "$($t.detailsPath): columns"
+            foreach ($c in $detail.columns) {
+                $sc = $st.columns | Where-Object { $_.name -eq $c.name } | Select-Object -First 1
+                if (-not $sc) { continue }
+                $def = if ($sc.default) { $sc.default.definition } else { $null }
+                & $ok ($c.dataType -eq $sc.fullDataType -and $c.nullable -eq $sc.isNullable -and $c.primaryKey -eq $sc.isPrimaryKey -and $c.default -eq $def) "$($t.detailsPath): column $($c.name) facts"
+            }
+        }
+        foreach ($r in $rels.relationships) {
+            $fromT = $db.tables | Where-Object { $_.id -eq $r.from.table } | Select-Object -First 1
+            $toT = $db.tables | Where-Object { $_.id -eq $r.to.table } | Select-Object -First 1
+            if (-not $fromT -or -not $toT) { $problems.Add("relationship $($r.name): unknown table"); continue }
+            & $ok ($fromT.relatedTables -contains $r.to.table -and $toT.relatedTables -contains $r.from.table) "relationship $($r.name): relatedTables"
+            $fd = $json[$fromT.detailsPath]; $td = $json[$toT.detailsPath]
+            if ($fd) { & $ok (@($fd.relationships | Where-Object { $_.direction -eq 'outgoing' -and $_.relatedTable -eq $r.to.table }).Count -ge 1) "relationship $($r.name): missing in $($fromT.detailsPath)" }
+            if ($td) { & $ok (@($td.relationships | Where-Object { $_.direction -eq 'incoming' -and $_.relatedTable -eq $r.from.table }).Count -ge 1) "relationship $($r.name): missing in $($toT.detailsPath)" }
+        }
+    }
+
+    # Privacy and excluded content, links, code fences, column coverage in the Markdown
+    $maskTokens = @()
+    foreach ($id in $ids) {
+        $data = Join-Path $extracted $srcTables[$id].meta.relatedFiles.data
+        if (Test-Path $data) {
+            foreach ($row in (& $read $data).rows) {
+                foreach ($p in $row.PSObject.Properties) { if ($p.Value -is [string] -and $p.Value -match '\[MASKED:[^:]+:([0-9a-f]+)\]') { $maskTokens += $Matches[1] } }
+            }
+        }
+    }
+    foreach ($f in $actual) {
+        $path = Join-Path $catalog $f
+        $text = Get-Content $path -Raw -Encoding UTF8
+        if ($null -eq $text) { $text = '' }  # empty file
+        if ($src.database.server) { & $ok (-not $text.Contains($src.database.server)) "${f}: contains the server name" }
+        foreach ($tok in $maskTokens) { & $ok (-not $text.Contains($tok)) "${f}: contains a masking token" }
+        if ($f -like '*.json') {
+            foreach ($m in [regex]::Matches($text, '"evidence":\s*"([^"]*)"')) { & $ok (@('confirmed', 'inferred') -contains $m.Groups[1].Value) "${f}: evidence value $($m.Groups[1].Value)" }
+            foreach ($banned in @($src.meta.generationRunId, 'aiGuidance', 'provenance', '.data.json')) { & $ok (-not $text.Contains($banned)) "${f}: contains excluded content '$banned'" }
+        } else {
+            & $ok (([regex]::Matches($text, '(?m)^```')).Count % 2 -eq 0) "${f}: unbalanced code fences"
+            foreach ($m in [regex]::Matches($text, '\]\(([^)#\s]+)(#[^)]*)?\)')) {
+                $target = $m.Groups[1].Value
+                if ($target -match '^[a-z]+:') { continue }
+                & $ok (Test-Path (Join-Path (Split-Path $path) $target)) "${f}: broken link $target"
+            }
+        }
+    }
+    foreach ($id in $ids) {
+        $md = Join-Path $catalog "documentation\$(& $nameOf $id).md"
+        if (Test-Path $md) {
+            $text = Get-Content $md -Raw -Encoding UTF8
+            if ($null -eq $text) { $text = '' }
+            foreach ($c in $srcTables[$id].columns) { & $ok ($text.Contains('`' + $c.name + '`')) "documentation/$(& $nameOf $id).md: column $($c.name) not documented" }
+        }
+    }
+    $problems.ToArray()
+}
+
+function Write-Problems($problems) {
+    foreach ($p in $problems) { Write-Host "  - $p" -ForegroundColor Yellow }
+}
+
+# ---- Main ----
+# Returns the exit code: 0 = success (or listing), 1 = failure or problems found, 2 = cancelled.
+function Invoke-Main {
+    if (-not $root) { throw 'AI-DOCUMENTATION-PROMPT.md was not found next to this script or one folder up.' }
+
+    $agentsFound = Find-Agents
+    $found = $agentsFound.Supported
+    $unsupported = $agentsFound.Unsupported
+
+    if ($List) {
+        Write-Host ''
+        if ($found.Count -eq 0) { Write-Host '  No supported AI agent is installed.' -ForegroundColor Yellow }
+        foreach ($a in $found) { Write-Host ("  {0,-13} {1,-20} {2,-9} {3}" -f $a.Command, $a.Name, $(if ($a.Tested) { 'tested' } else { 'untested' }), $a.Path) }
+        foreach ($u in $unsupported) { Write-Host ("  {0,-13} {1,-20} installed, not supported" -f $u.Command, $u.Name) -ForegroundColor DarkGray }
+        return 0
+    }
+
+    if (-not (Test-Path (Join-Path $extracted 'database.json'))) {
+        throw 'data\extracted\database.json was not found. Generate a snapshot in MetaXtract first.'
+    }
+
+    if ($CheckOnly) {
+        $problems = @(Test-Catalog)
+        if ($problems.Count -eq 0) { Write-Host '  data\catalog passed all checks.' -ForegroundColor Green; return 0 }
+        Write-Host "  data\catalog has $($problems.Count) problem(s):" -ForegroundColor Red
+        Write-Problems $problems
+        return 1
+    }
+
+    if ($found.Count -eq 0) {
+        Write-Host ''
+        Write-Host '  No supported AI agent is installed on this machine.' -ForegroundColor Yellow
+        foreach ($u in $unsupported) { Write-Host ("  Found {0} ({1}), but it has no supported unattended mode here." -f $u.Command, $u.Name) -ForegroundColor DarkGray }
+        Write-Host '  Install and sign in to one of: claude, codex, gemini, qwen, copilot, cursor-agent, opencode.'
+        Write-Host '  Or open your AI tool in this folder and ask it to follow AI-DOCUMENTATION-PROMPT.md.'
+        return 1
+    }
+
+    if ($Agent) {
+        $chosen = $found | Where-Object { $_.Command -eq $Agent } | Select-Object -First 1
+        if (-not $chosen) { throw "Agent '$Agent' is not installed or not supported. Run with -List to see what is available." }
+    } else {
+        $last = (Read-State).lastAgent
+        $start = [Math]::Max(0, [array]::IndexOf(@($found | ForEach-Object Command), $last))
+        $chosen = Show-Menu $found $unsupported $start
+        if (-not $chosen) { Write-Host '  Cancelled.'; return 2 }
+    }
+    Save-State $chosen.Command
+
+    $db = Get-Content (Join-Path $extracted 'database.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Write-Host ''
+    Write-Host ("  Agent:    {0} ({1}){2}" -f $chosen.Command, $chosen.Name, $(if ($chosen.Tested) { '' } else { ' - untested with this script' }))
+    Write-Host ("  Database: {0} ({1} tables), export {2}" -f $db.database.name, @($db.tables).Count, $db.meta.generatedAtUtc)
+    Write-Host  '  Output:   data\catalog (replaced)'
+    Write-Host  '  The export (structure and sanitized samples) and the prompt are sent to the agent''s provider.' -ForegroundColor Yellow
+    if (-not $Yes) {
+        $go = Read-Host '  Continue? (Y/n)'
+        if ($go -and $go -notmatch '^(y|yes)$') { Write-Host '  Cancelled.'; return 2 }
+    }
+
+    $log = Join-Path $root ("generate-docs-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
+    $inputBefore = Get-InputHashes
+    $snapshotBefore = Get-Snapshot
+
+    $agentArgs = @(& $chosen.Args)
+    Write-Host ''
+    Write-Host "  Running $($chosen.Command)... this can take several minutes. Log: $(Split-Path $log -Leaf)" -ForegroundColor Cyan
+    $started = Get-Date
+    Push-Location $root
+    # Agents write progress to stderr; with 'Stop' PowerShell would turn that into a terminating error.
+    $ErrorActionPreference = 'Continue'
+    try {
+        # Agent output goes to the console and the log only, never into this function's result.
+        if ($chosen.Stdin) { $instruction | & $chosen.Path @agentArgs 2>&1 | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } } | Tee-Object -FilePath $log | ForEach-Object { Write-Host "  | $_" } }
+        else { & $chosen.Path @agentArgs 2>&1 | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } } | Tee-Object -FilePath $log | ForEach-Object { Write-Host "  | $_" } }
+        $agentExit = $LASTEXITCODE
+    } finally {
+        Pop-Location
+        $ErrorActionPreference = 'Stop'
+    }
+    $minutes = [Math]::Round(((Get-Date) - $started).TotalMinutes, 1)
+
+    Write-Host ''
+    Write-Host "  Agent finished in $minutes min (exit code $agentExit). Checking the result..." -ForegroundColor Cyan
+    $problems = @()
+    if ($agentExit -ne 0) { $problems += "the agent exited with code $agentExit (see the log)" }
+    $inputAfter = Get-InputHashes
+    foreach ($k in $inputBefore.Keys) { if ($inputAfter[$k] -ne $inputBefore[$k]) { $problems += "the export file data\extracted\$k was changed" } }
+    foreach ($c in @(Compare-Snapshot $snapshotBefore (Get-Snapshot))) { $problems += "file outside data\catalog was $c" }
+    $problems += @(Test-Catalog)
+
+    "`r`nChecks: " + $(if ($problems.Count) { $problems -join "`r`n" } else { 'all passed' }) | Add-Content $log
+    if ($problems.Count -eq 0) {
+        Write-Host '  Done: data\catalog was generated and passed all checks.' -ForegroundColor Green
+        return 0
+    }
+    Write-Host "  The result has $($problems.Count) problem(s):" -ForegroundColor Red
+    Write-Problems $problems
+    if (@($problems | Where-Object { $_ -like 'file outside*' -or $_ -like 'the export file*' }).Count) {
+        Write-Host '  Changed files are reported whoever changed them: generating a snapshot in MetaXtract or editing' -ForegroundColor Yellow
+        Write-Host '  files while the agent runs also counts. If that was you, run again without doing so.' -ForegroundColor Yellow
+    }
+    Write-Host '  Review data\catalog and the log, then run again or fix by hand.' -ForegroundColor Red
+    return 1
+}
+
+try {
+    $exitCode = Invoke-Main
+} catch {
+    Write-Host "  [ERROR] $($_.Exception.Message)" -ForegroundColor Red
+    Write-Verbose $_.ScriptStackTrace
+    $exitCode = 1
+}
+if (-not $NoPause -and -not $List -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+    Write-Host ''
+    Read-Host '  Press Enter to close' | Out-Null
+}
+exit $exitCode

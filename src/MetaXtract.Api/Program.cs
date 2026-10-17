@@ -33,6 +33,7 @@ builder.Services.AddSingleton<SensitiveColumnClassifier>();
 builder.Services.AddSingleton<ValueSanitizer>();
 builder.Services.AddSingleton<DocumentStore>();
 builder.Services.AddSingleton<DocumentationGenerator>();
+builder.Services.AddSingleton<AiDocumentation>();
 builder.Services.AddSingleton<SignInService>();
 
 // ---- Security: sign-in page with a cookie session ----

@@ -19,6 +19,7 @@ data/catalog/                AI documentation and UI data (written by the AI pro
 scripts/                     All scripts:
   Start / Stop (.bat, .ps1)    launch / stop MetaXtract from source (development)
   Publish (.bat, .ps1)         build a ready-to-run package for another machine (e.g. a VDI)
+  Generate-Docs (.bat, .ps1)   run an installed AI agent on the prompt to write data/catalog/, then check it
   Deploy-Start / Deploy-Stop   package-only scripts; Publish copies them without the prefix
                                (Deploy-Start.bat -> Start.bat)
 ```
@@ -67,6 +68,8 @@ appsettings.json              settings for this machine (the only file to edit)
 Start.bat / Start.ps1         start and open the browser
 Stop.bat  / Stop.ps1          stop
 README.md                     setup steps
+Generate-Docs.bat / .ps1      AI documentation: run an installed AI agent, then check the result
+AI-DOCUMENTATION-PROMPT.md    the prompt Generate-Docs gives to the agent
 wwwroot\                      UI files
 data\extracted\               generated files
 ```
@@ -116,6 +119,36 @@ To update the target machine, run `scripts\Publish.bat` again and copy the new f
 password) and the `data` folder. Updating from a build that used `docs\db`: move its files to
 `data\extracted`, or simply generate again.
 
+## AI documentation
+
+`scripts\Generate-Docs.bat` (in the package: `Generate-Docs.bat`) runs an AI coding agent installed on the
+machine on [AI-DOCUMENTATION-PROMPT.md](AI-DOCUMENTATION-PROMPT.md): it reads `data/extracted/` and writes
+`data/catalog/`. It shows only the supported agents that are installed (arrow keys and Enter; the last choice
+is remembered), or takes `-Agent <command>`. `-List` shows what is installed, `-CheckOnly` only validates
+`data/catalog/`.
+
+| Agent | Command | How it is run | Status |
+|---|---|---|---|
+| Claude Code | `claude` | `claude -p` (instruction on stdin), permission mode `dontAsk`; may only read and edit `data/catalog/**`, no shell or web | Tested |
+| Codex CLI | `codex` | `codex exec -` (instruction on stdin), sandbox `workspace-write` (no network, writes only inside the folder) | Untested: starts correctly, but no successful run yet |
+| Gemini CLI, Qwen Code | `gemini`, `qwen` | `-p` with `--approval-mode auto_edit` | Untested |
+| GitHub Copilot CLI | `copilot` | `-p` with `--allow-all-tools` | Untested |
+| Cursor | `cursor-agent` | `-p` with `--force` | Untested |
+| OpenCode | `opencode` | `opencode run` | Untested |
+
+Other known agents (Amp, Goose, Kiro, ...) are listed as "installed, not supported" when found.
+
+After the agent finishes, the script checks the prompt's completion rules: exactly the expected files, valid
+JSON with the documented properties, every table and column of the export covered, business areas and
+relationships consistent, links resolving, evidence values valid, and no masking tokens, server name or run
+metadata in the output. It also fails if the export changed or if any file outside `data/catalog/` was
+added, changed or deleted. Each run writes `generate-docs-<date>.log` (git-ignored as `*.log`).
+
+The export and the prompt are sent to the chosen agent's provider; the agent must be installed and signed in.
+
+The page's **AI documentation** card shows the same steps, the agents found on the machine, whether `data/catalog` is
+up to date with the snapshot, and the prompt (**View prompt**). It never runs an agent itself.
+
 ## Run
 
 ```powershell
@@ -164,12 +197,15 @@ MetaXtract has one account for its sign-in page, set in `appsettings.json`. Ther
 
 | Method | Route | Auth | Returns |
 |---|---|---|---|
-| POST | `/api/database/generate` | Generate permission | Run summary. `409` if a run is already in progress, `503` if the catalog could not be read (existing files are kept). |
+| POST | `/api/database/generate` | Generate permission | Run summary. Optional body `{ "tables": ["dbo.Orders", "Customers"] }` writes only those tables (schema optional when unique) and keeps the other tables' files; no body or an empty list = all tables. `400` for unknown or ambiguous names (nothing written), `409` if a run is already in progress, `503` if the catalog could not be read (existing files are kept). |
+| GET | `/api/database/tables/available` | Generate permission | Tables that can be generated, read live from the database catalog: schema, name, row and column counts, `documented` (has files), plus `count` and `totalRows` |
 | GET | `/api/database/status` | none ¹ | Configured target, output directory, whether a run is in progress, last run summary (no database connection) |
 | GET | `/api/database/files` | signed in | Files in the output directory |
 | GET | `/api/database/files/content?path=` | signed in; `*.data.json` needs View sample data | One generated file (JSON or Markdown, subfolders allowed) |
 | GET | `/api/database/files/archive` | signed in | All generated files as a zip; sample-data files only with View sample data (count left out in `X-MetaXtract-Skipped`) |
 | GET | `/api/database/configuration` | signed in | Effective settings: connection (server, database, authentication, encryption; never passwords), extraction, sampling, sanitization, security, output folder |
+| GET | `/api/ai-docs` | signed in | AI documentation status: catalog files and time, out of date compared with the snapshot, installed AI agents, Generate-Docs path. Never runs an agent. |
+| GET | `/api/ai-docs/prompt` | signed in | `AI-DOCUMENTATION-PROMPT.md` (Markdown) |
 | GET | `/api/database/overview` | signed in | `database.json` |
 | GET | `/api/database/tables?schema=` | signed in | Table index from `database.json` |
 | GET | `/api/database/tables/{schema}/{table}` | signed in | `{schema}.{table}.json` |
@@ -192,6 +228,7 @@ looked up in `database.json`, never built from the URL.
 | | `IncludeSchemas` / `ExcludeSchemas` | all | |
 | | `ExactRowCounts` | `false` | `COUNT_BIG(*)` instead of catalog counts |
 | `Documentation` | `OutputDirectory` | `data/extracted` | Relative to the folder MetaXtract runs from; `appsettings.Development.json` sets `../../data/extracted` (the repository's `data/extracted`) |
+| | `CatalogDirectory` | `data/catalog` | AI documentation written by Generate-Docs, shown read-only on the page; development uses `../../data/catalog` |
 | | `IncludeModuleDefinitions` | `true` | Trigger source code in table JSON |
 | | `RemoveStaleFiles` | `true` | Deletes files of dropped tables, only after a fully successful run |
 | `Sampling` | `MaxRowsPerTable` | `100` | |

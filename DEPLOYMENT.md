@@ -50,6 +50,28 @@ When you copy a new build over this folder, keep your `appsettings.json` (it hol
 database settings) and the `data` folder. If the old build wrote to `docs\db`, move those files to
 `data\extracted` or simply generate again.
 
+## 4. AI documentation (optional)
+
+After generating a snapshot, `Generate-Docs.bat` turns `data\extracted` into business documentation and
+UI data in `data\catalog`, using an AI coding agent installed on this machine (Claude Code, Codex CLI and
+others). It lists the supported agents that are installed, you pick one with the arrow keys and Enter, and it
+runs that agent on `AI-DOCUMENTATION-PROMPT.md`. Afterwards it checks the result (files, JSON format, every
+table and column covered, links, no masked values or server names) and fails if anything outside
+`data\catalog` was changed.
+
+| Command | What it does |
+|---|---|
+| `Generate-Docs.bat` | Menu of installed agents, then generate and check |
+| `Generate-Docs.bat -List` | Only show which agents are installed |
+| `Generate-Docs.bat -Agent claude` | Use this agent without the menu |
+| `Generate-Docs.bat -CheckOnly` | Only check the existing `data\catalog` |
+
+- The chosen agent must be installed and signed in, and this machine needs internet access to its provider.
+- **The export is sent to that provider:** the database structure and the sanitized sample rows (masked
+  values stay masked). Make sure that is allowed for this database before running it.
+- A run takes a few minutes and uses the agent's plan or credits. Each run writes a
+  `generate-docs-<date>.log` in this folder.
+
 ## Troubleshooting
 
 | Symptom | Fix |
