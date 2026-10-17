@@ -114,7 +114,7 @@ export function App() {
             <input
               type="password"
               autoComplete="off"
-              placeholder="X-API-Key with the DbDocs.Generator role"
+              placeholder="X-API-Key with the MetaXtract.Generator role"
               value={apiKey}
               onChange={(e) => {
                 setApiKey(e.target.value);

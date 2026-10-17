@@ -23,7 +23,7 @@ public sealed partial class PostgreSqlProvider(
     {
         var builder = new NpgsqlConnectionStringBuilder(Options.GetConnectionString())
         {
-            ApplicationName = "SEH-Intelligence-DbDocs",
+            ApplicationName = "MetaXtract",
             // Server-enforced: every transaction on this session is READ ONLY.
             Options = "-c default_transaction_read_only=on",
         };

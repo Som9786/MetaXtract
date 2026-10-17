@@ -19,7 +19,7 @@ Open `appsettings.Production.json` in a text editor:
    ```
 
    ```json
-   "ApiKeys": [ { "Name": "vdi", "KeySha256": "<the 64-character hash>", "Roles": [ "DbDocs.Generator", "DbDocs.DataReader" ] } ]
+   "ApiKeys": [ { "Name": "vdi", "KeySha256": "<the 64-character hash>", "Roles": [ "MetaXtract.Generator", "MetaXtract.DataReader" ] } ]
    ```
 
    You type the key itself (not the hash) into the MetaXtract page.

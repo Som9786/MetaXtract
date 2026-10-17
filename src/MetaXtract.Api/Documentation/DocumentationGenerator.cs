@@ -41,7 +41,7 @@ public sealed class DocumentationGenerator(
     IOptions<DocumentationOptions> documentationOptions,
     ILogger<DocumentationGenerator> logger)
 {
-    private static readonly GeneratorInfo Generator = new("SEH.Intelligence.DbDocs",
+    private static readonly GeneratorInfo Generator = new("MetaXtract",
         typeof(DocumentationGenerator).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "1.0.0");
 
     private readonly SemaphoreSlim _gate = new(1, 1);

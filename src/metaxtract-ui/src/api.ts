@@ -72,7 +72,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       /* non-JSON error body */
     }
     if (response.status === 401) message = 'API key missing or invalid.';
-    if (response.status === 403) message = 'This API key does not have the DbDocs.Generator role.';
+    if (response.status === 403) message = 'This API key does not have the MetaXtract.Generator role.';
     throw new ApiError(message, response.status);
   }
   return (await response.json()) as T;

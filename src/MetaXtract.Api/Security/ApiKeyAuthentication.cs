@@ -13,13 +13,13 @@ public static class AuthPolicies
     public const string Scheme = "ApiKey";
     public const string HeaderName = "X-API-Key";
 
-    public const string Generate = "DbDocs.Generate";
-    public const string ReadData = "DbDocs.ReadData";
-    public const string ReadMetadata = "DbDocs.ReadMetadata";
+    public const string Generate = "MetaXtract.Generate";
+    public const string ReadData = "MetaXtract.ReadData";
+    public const string ReadMetadata = "MetaXtract.ReadMetadata";
 
-    public const string GeneratorRole = "DbDocs.Generator";
-    public const string DataReaderRole = "DbDocs.DataReader";
-    public const string MetadataReaderRole = "DbDocs.MetadataReader";
+    public const string GeneratorRole = "MetaXtract.Generator";
+    public const string DataReaderRole = "MetaXtract.DataReader";
+    public const string MetadataReaderRole = "MetaXtract.MetadataReader";
 }
 
 /// <summary>

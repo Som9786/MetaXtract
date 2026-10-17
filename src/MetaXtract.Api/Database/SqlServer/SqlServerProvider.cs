@@ -25,7 +25,7 @@ public sealed class SqlServerProvider(
             ApplicationIntent = ApplicationIntent.ReadOnly,
         };
         if (string.IsNullOrEmpty(builder.ApplicationName) || builder.ApplicationName == "Core Microsoft SqlClient Data Provider")
-            builder.ApplicationName = "SEH-Intelligence-DbDocs";
+            builder.ApplicationName = "MetaXtract";
         if (!builder.IntegratedSecurity && !string.IsNullOrEmpty(Options.Username))
         {
             builder.UserID = Options.Username;

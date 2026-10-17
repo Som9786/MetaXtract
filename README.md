@@ -32,7 +32,7 @@ browser. Server output goes to `backend.log`. **`Stop.bat`** stops it.
 - The page shows backend status, the configured provider, server and database, the output directory,
   a Generate/Regenerate button, the result of the last run (counts, errors, warnings) and the
   generated files.
-- Generating requires an API key with the `DbDocs.Generator` role (see [Run](#run)). Enter it in the
+- Generating requires an API key with the `MetaXtract.Generator` role (see [Run](#run)). Enter it in the
   page; it is kept only for the browser session.
 - UI development: run the backend, then `npm run dev` in `src/metaxtract-ui`
   (http://localhost:5178, `/api` is proxied to port 5277).
@@ -67,7 +67,7 @@ Each run replaces `publish\MetaXtract\`. Edit settings on the target machine, no
 2. Edit `appsettings.Production.json` in that folder:
    - **`Server=`** in `Database:ConnectionStrings:SqlServer`: the SQL Server the VDI should read from.
      `localhost` only works if SQL Server runs on the VDI.
-   - **`Security:ApiKeys`**: add a key with the `DbDocs.Generator` role. Store only its SHA-256 hash
+   - **`Security:ApiKeys`**: add a key with the `MetaXtract.Generator` role. Store only its SHA-256 hash
      (`KeySha256`). `README-VDI.md` in the package has the PowerShell command to compute it.
 3. Optional but recommended: set the masking key as a user environment variable so mask tokens stay
    stable between runs (use the same value as on your development machine for identical tokens):
@@ -104,8 +104,8 @@ edited `appsettings.Production.json` and the `docs\db` folder.
 cd src/MetaXtract.Api
 dotnet user-secrets set "Security:ApiKeys:0:Name"    "local-admin"
 dotnet user-secrets set "Security:ApiKeys:0:Key"     "<a long random key>"
-dotnet user-secrets set "Security:ApiKeys:0:Roles:0" "DbDocs.Generator"
-dotnet user-secrets set "Security:ApiKeys:0:Roles:1" "DbDocs.DataReader"
+dotnet user-secrets set "Security:ApiKeys:0:Roles:0" "MetaXtract.Generator"
+dotnet user-secrets set "Security:ApiKeys:0:Roles:1" "MetaXtract.DataReader"
 dotnet user-secrets set "Sanitization:MaskingKey"    "<another long random key>"
 dotnet run --launch-profile http
 ```
@@ -123,13 +123,13 @@ Invoke-RestMethod http://localhost:5277/api/database/tables/dbo/Orders/data -Hea
 
 | Method | Route | Auth | Returns |
 |---|---|---|---|
-| POST | `/api/database/generate` | role `DbDocs.Generator` | Run summary. `409` if a run is already in progress, `503` if the catalog could not be read (existing files are kept). |
+| POST | `/api/database/generate` | role `MetaXtract.Generator` | Run summary. `409` if a run is already in progress, `503` if the catalog could not be read (existing files are kept). |
 | GET | `/api/database/status` | none by default ¹ | Configured target, output directory, whether a run is in progress, last run summary (no database connection) |
 | GET | `/api/database/files` | none by default ¹ | Files in the output directory |
 | GET | `/api/database/overview` | none by default ¹ | `database.json` |
 | GET | `/api/database/tables?schema=` | none by default ¹ | Table index from `database.json` |
 | GET | `/api/database/tables/{schema}/{table}` | none by default ¹ | `{schema}.{table}.json` |
-| GET | `/api/database/tables/{schema}/{table}/data` | role `DbDocs.DataReader` | `{schema}.{table}.data.json` |
+| GET | `/api/database/tables/{schema}/{table}/data` | role `MetaXtract.DataReader` | `{schema}.{table}.data.json` |
 
 ¹ Set `Security:RequireAuthForMetadata` to `true` to require an API key for these too.
 
@@ -174,9 +174,9 @@ To store only a hash of the key, set `KeySha256` (hex SHA-256 of the key) instea
 5. **Recommended:** connect with a login that has read access only:
    ```sql
    -- SQL Server (Windows login or service account)
-   CREATE USER [DOMAIN\svc-seh-docs] FOR LOGIN [DOMAIN\svc-seh-docs];
-   ALTER ROLE db_datareader ADD MEMBER [DOMAIN\svc-seh-docs];
-   GRANT VIEW DEFINITION TO [DOMAIN\svc-seh-docs];   -- trigger/check/computed definitions
+   CREATE USER [DOMAIN\svc-metaxtract] FOR LOGIN [DOMAIN\svc-metaxtract];
+   ALTER ROLE db_datareader ADD MEMBER [DOMAIN\svc-metaxtract];
+   GRANT VIEW DEFINITION TO [DOMAIN\svc-metaxtract];   -- trigger/check/computed definitions
    ```
 
 ## Sanitization

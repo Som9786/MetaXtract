@@ -74,7 +74,7 @@ public sealed class DatabaseController(
     }
 
     /// <summary>Reads the database (read-only) and regenerates all JSON files.</summary>
-    /// <remarks>Existing files are preserved when the catalog cannot be read. Requires role DbDocs.Generator.</remarks>
+    /// <remarks>Existing files are preserved when the catalog cannot be read. Requires role MetaXtract.Generator.</remarks>
     [HttpPost("generate")]
     [Authorize(Policy = AuthPolicies.Generate)]
     [ProducesResponseType<GenerationResult>(StatusCodes.Status200OK)]
@@ -137,7 +137,7 @@ public sealed class DatabaseController(
         ServeTableFile(schema, table, e => e.Files.Schema, ct);
 
     /// <summary>Returns {schema}.{table}.data.json: sanitized sample rows and profile statistics.</summary>
-    /// <remarks>Requires role DbDocs.DataReader.</remarks>
+    /// <remarks>Requires role MetaXtract.DataReader.</remarks>
     [HttpGet("tables/{schema}/{table}/data")]
     [Authorize(Policy = AuthPolicies.ReadData)]
     [ProducesResponseType(StatusCodes.Status200OK)]
