@@ -240,7 +240,22 @@ h1 { font-size: 27px; line-height: 1.24; letter-spacing: -1.1px; margin: 0 0 8px
 .security-note { display: flex; gap: 9px; align-items: start; background: var(--surface2); border: 1px solid var(--line); padding: 12px 13px; border-radius: 9px; color: var(--muted); font-size: 11.5px; line-height: 1.55; }
 .security-note svg { width: 16px; height: 16px; flex: 0 0 auto; color: var(--primary); margin-top: 1px; }
 .code-block { background: var(--codebg); color: var(--codeink); border-radius: 10px; padding: 16px; display: flex; justify-content: space-between; align-items: center; margin: 13px 0; font-family: Consolas, monospace; font-size: 13px; }
-.code-block button { border: 0; background: rgba(255, 255, 255, 0.1); color: #eaf0fb; border-radius: 6px; padding: 6px 9px; font-size: 11px; }
+.code-block button { border: 0; background: rgba(255, 255, 255, 0.1); color: #eaf0fb; border-radius: 6px; padding: 6px 9px; font-size: 11px; flex-shrink: 0; }
+.code-block code { flex: 1; min-width: 0; word-break: break-all; font-size: 12px; line-height: 1.55; }
+.code-block { gap: 12px; }
+.key-creator { border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin: 4px 0 16px; background: var(--surface2); }
+.key-creator-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.key-creator-head strong { font-size: 13px; }
+.key-creator-head p { margin: 2px 0 0; color: var(--muted); font-size: 11.5px; }
+.check-row { display: flex; gap: 10px; align-items: flex-start; padding: 12px 0 4px; font-size: 12px; cursor: pointer; }
+.check-row input { margin-top: 3px; accent-color: var(--primary); }
+.check-row small { display: block; color: var(--muted); margin-top: 2px; line-height: 1.5; }
+.key-creator .inline-error { margin: 12px 0 0; }
+.key-step { display: flex; gap: 10px; align-items: flex-start; margin-top: 14px; font-size: 12px; color: var(--muted); }
+.key-step strong { color: var(--ink); }
+.key-step-no { display: grid; place-items: center; width: 22px; height: 22px; flex-shrink: 0; border-radius: 50%; background: var(--primary); color: white; font-size: 11px; font-weight: 800; }
+:root.dark .key-step-no { color: #10162b; }
+.key-creator .code-block { margin: 8px 0 0; }
 .guide-steps { padding-left: 20px; margin: 10px 0 17px; color: var(--muted); font-size: 12px; }
 .guide-steps li { margin-bottom: 11px; padding-left: 4px; }
 .guide-steps strong { color: var(--ink); }

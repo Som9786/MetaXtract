@@ -454,9 +454,9 @@ function GenerateCard(props: {
         : busy
           ? [true, 'Generating snapshot…', 'Reading the catalog and sanitized samples. This can take a minute.']
           : !keysConfigured
-            ? [false, 'API key configuration needed', 'Add a key with the MetaXtract.Generator role to Security:ApiKeys in appsettings.json.']
+            ? [false, 'No access key set up yet', 'Open Setup help to create one. It takes a minute and a restart.']
             : !apiKey.trim()
-              ? [false, 'Enter your API key', 'Needed to generate. It is kept only for this browser session.']
+              ? [false, 'Enter your API key', 'Paste the access key you were given. It is kept only until you close this browser tab.']
               : [true, 'Ready to generate', 'Existing files are kept if the database cannot be read.'];
 
   const label = busy ? 'Generating…' : hasFiles ? 'Regenerate snapshot' : 'Generate snapshot';
@@ -485,7 +485,7 @@ function GenerateCard(props: {
           )}
         </div>
         <div className="field">
-          <label htmlFor="apiKey">Generator API key</label>
+          <label htmlFor="apiKey">API key</label>
           <div className="input-wrap">
             <input
               id="apiKey"
@@ -508,7 +508,7 @@ function GenerateCard(props: {
             </button>
           </div>
           <div className="fieldsmall" id="keyHelp">
-            Needs the MetaXtract.Generator role. A key with the DataReader role also unlocks sample-data previews.
+            The access key from setup — not the long fingerprint in appsettings.json.
           </div>
         </div>
         {error && (
@@ -802,35 +802,32 @@ function Modal({ title, subtitle, onClose, children, wide }: { title: string; su
 
 function GuideDialog({ onClose, onCopy }: { onClose: () => void; onCopy: (text: string) => void }) {
   return (
-    <Modal title="Set up MetaXtract" subtitle="Get from a fresh install to your first snapshot." onClose={onClose}>
+    <Modal title="Set up MetaXtract" subtitle="One-time setup, usually done by whoever installs MetaXtract." onClose={onClose} wide>
       <ol className="guide-steps">
         <li>
-          <strong>Start the backend.</strong> Run <code>Start.bat</code> in the package folder (in the source repository:{' '}
-          <code>scripts\Start.bat</code>). This page connects automatically.
+          <strong>Start MetaXtract.</strong> Double-click <code>Start.bat</code> in the MetaXtract folder. This page connects by
+          itself.
         </li>
         <li>
-          <strong>Point it at your database.</strong> Set <code>Database:ConnectionStrings</code> in <code>appsettings.json</code>{' '}
-          and restart. Windows authentication is recommended.
+          <strong>Choose the database.</strong> In <code>appsettings.json</code> (same folder), set the server and database name
+          under <code>ConnectionStrings</code>, then restart MetaXtract.
         </li>
         <li>
-          <strong>Add an API key.</strong> Put the SHA-256 hash of a key with the <code>MetaXtract.Generator</code> role in{' '}
-          <code>Security:ApiKeys</code>. Add <code>MetaXtract.DataReader</code> to preview sample data.
+          <strong>Create an access key.</strong> The access key works like a password for the Generate button. Use{' '}
+          <em>Create a key</em> below: it gives you the key to keep, and a line to paste into <code>appsettings.json</code>. That
+          line only holds a scrambled fingerprint of the key, so the file never contains the key itself. Restart MetaXtract after
+          saving the file.
         </li>
         <li>
-          <strong>Generate.</strong> Enter the key itself (not the hash) on this page and select Generate snapshot.
+          <strong>Generate.</strong> Paste the key (not the fingerprint) into <em>API key</em> on this page and select{' '}
+          <em>Generate snapshot</em>.
         </li>
       </ol>
-      <div className="code-block">
-        <span>Start.bat</span>
-        <button type="button" onClick={() => onCopy('Start.bat')}>
-          Copy
-        </button>
-      </div>
+      <KeyCreator onCopy={onCopy} />
       <div className="security-note">
         <Icon name="help" />
         <span>
-          The full steps, including the PowerShell command that computes the key hash, are in <code>README.md</code> next to{' '}
-          <code>MetaXtract.Api.exe</code>.
+          More detail is in <code>README.md</code> in the MetaXtract folder.
         </span>
       </div>
       <div className="modal-foot">
@@ -839,6 +836,86 @@ function GuideDialog({ onClose, onCopy }: { onClose: () => void; onCopy: (text: 
         </button>
       </div>
     </Modal>
+  );
+}
+
+/** Creates a random access key and the matching appsettings.json entry, entirely in the browser. */
+function KeyCreator({ onCopy }: { onCopy: (text: string) => void }) {
+  const [canViewData, setCanViewData] = useState(true);
+  const [created, setCreated] = useState<{ key: string; hash: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const create = async () => {
+    setError(null);
+    try {
+      const bytes = crypto.getRandomValues(new Uint8Array(32));
+      const key = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
+      const hash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+      setCreated({ key, hash });
+    } catch {
+      // crypto.subtle needs a secure context (localhost or https).
+      setError('This browser cannot create a key here. Open MetaXtract at http://localhost, or follow README.md.');
+    }
+  };
+
+  const roles = canViewData ? '"MetaXtract.Generator", "MetaXtract.DataReader"' : '"MetaXtract.Generator"';
+  const entry = created ? `"ApiKeys": [ { "Name": "main", "KeySha256": "${created.hash}", "Roles": [ ${roles} ] } ]` : '';
+
+  return (
+    <div className="key-creator">
+      <div className="key-creator-head">
+        <div>
+          <strong>Create a key</strong>
+          <p>Made in this browser and never sent anywhere.</p>
+        </div>
+        <button type="button" className="btn secondary small" onClick={() => void create()}>
+          <Icon name="lock" /> {created ? 'Create another' : 'Create a key'}
+        </button>
+      </div>
+      <label className="check-row">
+        <input type="checkbox" checked={canViewData} onChange={(e) => setCanViewData(e.target.checked)} />
+        <span>
+          <strong>Also allow viewing sample data</strong>
+          <small>Lets this key preview and download the sanitized sample rows (*.data.json).</small>
+        </span>
+      </label>
+      {error && (
+        <div className="inline-error" role="alert">
+          <Icon name="alert" />
+          <span>{error}</span>
+        </div>
+      )}
+      {created && (
+        <>
+          <div className="key-step">
+            <span className="key-step-no">A</span>
+            <div>
+              <strong>Your key</strong> — save it somewhere safe, like a password. You type this on the page.
+            </div>
+          </div>
+          <div className="code-block">
+            <code>{created.key}</code>
+            <button type="button" onClick={() => onCopy(created.key)}>
+              Copy
+            </button>
+          </div>
+          <div className="key-step">
+            <span className="key-step-no">B</span>
+            <div>
+              <strong>Line for appsettings.json</strong> — replace the existing <code>"ApiKeys": []</code> line under{' '}
+              <code>"Security"</code> with this, save, and restart MetaXtract.
+            </div>
+          </div>
+          <div className="code-block">
+            <code>{entry}</code>
+            <button type="button" onClick={() => onCopy(entry)}>
+              Copy
+            </button>
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 

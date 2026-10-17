@@ -10,8 +10,14 @@ Open `appsettings.json` in a text editor:
 
 1. **Database:** set `Server=` in `Database:ConnectionStrings:SqlServer` to the SQL Server this machine
    should read from. `localhost` only works if SQL Server runs on this machine itself.
-2. **API key** (needed to generate files). Pick any long random key, then put its SHA-256 hash in
-   `Security:ApiKeys`. Get the hash in PowerShell:
+2. **Access key** (needed to generate files). It works like a password for the Generate button.
+   `appsettings.json` stores only a fingerprint of it (a SHA-256 hash), never the key itself.
+
+   **Easiest:** start MetaXtract (step 2 below), open **Setup help** on the page and select
+   **Create a key**. Save the key it shows, paste the `"ApiKeys"` line it gives you into
+   `appsettings.json` in place of `"ApiKeys": []`, then restart MetaXtract.
+
+   **Or by hand:** pick any long random key and get its fingerprint in PowerShell:
 
    ```powershell
    $key = 'paste-your-key-here'
@@ -22,7 +28,8 @@ Open `appsettings.json` in a text editor:
    "ApiKeys": [ { "Name": "deploy", "KeySha256": "<the 64-character hash>", "Roles": [ "MetaXtract.Generator", "MetaXtract.DataReader" ] } ]
    ```
 
-   You type the key itself (not the hash) into the MetaXtract page.
+   `MetaXtract.Generator` allows generating; `MetaXtract.DataReader` also allows viewing the sample-data
+   files. You type the key itself (not the fingerprint) into the MetaXtract page.
 3. **Masking key** (recommended, keeps mask tokens the same between runs). Set it as a user
    environment variable instead of writing it in the file, then sign out and back in, or open a new
    window:

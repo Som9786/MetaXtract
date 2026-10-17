@@ -109,7 +109,7 @@ async function send(path: string, init: RequestInit | undefined, forbidden: stri
     } catch {
       /* non-JSON error body */
     }
-    if (response.status === 401) message = 'API key missing or invalid.';
+    if (response.status === 401) message = 'The API key is missing or wrong. Check that you pasted the key itself, not the fingerprint from appsettings.json.';
     if (response.status === 403) message = forbidden;
     throw new ApiError(message, response.status);
   }
@@ -117,11 +117,11 @@ async function send(path: string, init: RequestInit | undefined, forbidden: stri
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await send(path, init, 'This API key does not have the MetaXtract.Generator role.');
+  const response = await send(path, init, 'This key is not allowed to generate snapshots. Create a key in Setup help.');
   return (await response.json()) as T;
 }
 
-const DATA_READER_REQUIRED = 'Sample-data files need an API key with the MetaXtract.DataReader role.';
+const DATA_READER_REQUIRED = 'Sample data is protected. Enter a key that was created with "Also allow viewing sample data".';
 
 export const api = {
   status: () => request<BackendStatus>('/api/database/status'),
