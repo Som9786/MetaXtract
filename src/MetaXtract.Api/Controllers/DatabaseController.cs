@@ -1,8 +1,8 @@
-using System.Data.Common;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using MetaXtract.Api.Configuration;
+using MetaXtract.Api.Database;
 using MetaXtract.Api.Documentation;
 using MetaXtract.Api.Security;
 using MetaXtract.Api.Storage;
@@ -21,7 +21,11 @@ public sealed class DatabaseController(
     DocumentStore store,
     IHostApplicationLifetime lifetime,
     IOptions<DatabaseOptions> databaseOptions,
+    IOptions<SamplingOptions> samplingOptions,
+    IOptions<SanitizationOptions> sanitizationOptions,
+    IOptions<DocumentationOptions> documentationOptions,
     IOptionsMonitor<SecurityOptions> securityOptions,
+    IAuthorizationService authorization,
     ILogger<DatabaseController> logger) : ControllerBase
 {
     /// <summary>Backend status: configured target, output folder, whether a run is in progress, last run summary.</summary>
@@ -32,14 +36,14 @@ public sealed class DatabaseController(
     public async Task<IActionResult> Status(CancellationToken ct)
     {
         var options = databaseOptions.Value;
-        var (server, database) = DescribeTarget(options);
+        var connection = ConnectionDescription.Describe(options);
         var index = await store.ReadIndexAsync(ct);
         return Ok(new
         {
             status = "online",
             provider = options.Provider.ToString(),
-            server,
-            database,
+            server = connection.Server,
+            database = connection.Database,
             outputDirectory = store.DirectoryPath,
             isGenerating = generator.IsRunning,
             apiKeyConfigured = securityOptions.CurrentValue.ApiKeys.Count > 0,
@@ -57,21 +61,120 @@ public sealed class DatabaseController(
     [ProducesResponseType(StatusCodes.Status200OK)]
     public IActionResult Files() => Ok(new { outputDirectory = store.DirectoryPath, files = store.ListFiles() });
 
-    // Server/database names only; credentials in the connection string are never returned.
-    private static (string? Server, string? Database) DescribeTarget(DatabaseOptions options)
+    /// <summary>Read-only view of the effective configuration (connection, sampling, sanitization, output).</summary>
+    /// <remarks>Never returns passwords, keys or the raw connection string. Does not connect to the database.</remarks>
+    [HttpGet("configuration")]
+    [Authorize(Policy = AuthPolicies.ReadMetadata)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public IActionResult Configuration()
     {
-        try
+        var database = databaseOptions.Value;
+        var sampling = samplingOptions.Value;
+        var sanitization = sanitizationOptions.Value;
+        var security = securityOptions.CurrentValue;
+        return Ok(new
         {
-            var builder = new DbConnectionStringBuilder { ConnectionString = options.GetConnectionString() };
-            string? Get(params string[] keys) => keys.Select(k => builder.TryGetValue(k, out var v) ? Convert.ToString(v) : null)
-                .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
-            return (Get("Server", "Data Source", "Host", "Address"), Get("Database", "Initial Catalog"));
-        }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
-        {
-            return (null, null);
-        }
+            connection = ConnectionDescription.Describe(database),
+            extraction = new
+            {
+                database.CommandTimeoutSeconds,
+                database.IncludeSchemas,
+                database.ExcludeSchemas,
+                database.ExactRowCounts,
+                documentationOptions.Value.IncludeModuleDefinitions,
+                documentationOptions.Value.RemoveStaleFiles,
+            },
+            sampling = new { sampling.MaxRowsPerTable, sampling.MaxStringLength, sampling.FullProfileMaxRows },
+            sanitization = new
+            {
+                sanitization.ScrubFreeText,
+                maskingKeyConfigured = !string.IsNullOrEmpty(sanitization.MaskingKey),
+                excludeColumns = sanitization.ExcludeColumns.Count,
+                maskColumns = sanitization.MaskColumns.Count,
+                allowColumns = sanitization.AllowColumns.Count,
+            },
+            security = new { apiKeyCount = security.ApiKeys.Count, security.RequireAuthForMetadata },
+            outputDirectory = store.DirectoryPath,
+        });
     }
+
+    /// <summary>Returns one generated file (JSON or Markdown) by its path from GET /files.</summary>
+    /// <remarks>Sample-data files (*.data.json) require role MetaXtract.DataReader.</remarks>
+    [HttpGet("files/content")]
+    [Authorize(Policy = AuthPolicies.ReadMetadata)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> FileContent([FromQuery] string path)
+    {
+        var fullPath = store.GetListedFilePath(path);
+        var contentType = fullPath is null ? null : ContentTypeOf(fullPath);
+        if (fullPath is null || contentType is null)
+            return Problem($"File '{path}' was not found in the output folder.", statusCode: StatusCodes.Status404NotFound, title: "Document not found");
+
+        if (IsSampleData(fullPath) && !await CanReadDataAsync())
+            return DataReaderRequired();
+
+        return PhysicalFile(fullPath, contentType, Path.GetFileName(fullPath));
+    }
+
+    /// <summary>Downloads all generated files as one zip.</summary>
+    /// <remarks>
+    /// Sample-data files are only included for role MetaXtract.DataReader; the number left out is in the
+    /// X-MetaXtract-Skipped response header.
+    /// </remarks>
+    [HttpGet("files/archive")]
+    [Authorize(Policy = AuthPolicies.ReadMetadata)]
+    [Produces("application/zip")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> FileArchive(CancellationToken ct)
+    {
+        var files = store.ListFiles();
+        if (files.Count == 0)
+            return NotGenerated();
+
+        var includeData = await CanReadDataAsync();
+        var skipped = 0;
+        var buffer = new MemoryStream();
+        using (var zip = new System.IO.Compression.ZipArchive(buffer, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var file in files)
+            {
+                var fullPath = store.GetListedFilePath(file.Path);
+                if (fullPath is null)
+                    continue;
+                if (IsSampleData(fullPath) && !includeData)
+                {
+                    skipped++;
+                    continue;
+                }
+                var entry = zip.CreateEntry(file.Path, System.IO.Compression.CompressionLevel.Optimal);
+                await using var source = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, useAsync: true);
+                await using var target = entry.Open();
+                await source.CopyToAsync(target, ct);
+            }
+        }
+        buffer.Position = 0;
+        Response.Headers["X-MetaXtract-Skipped"] = skipped.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var name = $"metaxtract-{Path.GetFileName(Path.TrimEndingDirectorySeparator(store.DirectoryPath))}-{DateTime.UtcNow:yyyyMMdd-HHmmss}.zip";
+        return File(buffer, "application/zip", name);
+    }
+
+    private static bool IsSampleData(string path) => path.EndsWith(".data.json", StringComparison.OrdinalIgnoreCase);
+
+    private static string? ContentTypeOf(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".json" => "application/json; charset=utf-8",
+        ".md" => "text/markdown; charset=utf-8",
+        _ => null,
+    };
+
+    private async Task<bool> CanReadDataAsync() => (await authorization.AuthorizeAsync(User, AuthPolicies.ReadData)).Succeeded;
+
+    private ObjectResult DataReaderRequired() => Problem(
+        "Sample-data files require an API key with the MetaXtract.DataReader role.",
+        statusCode: StatusCodes.Status403Forbidden, title: "Data reader role required");
 
     /// <summary>Reads the database (read-only) and regenerates all JSON files.</summary>
     /// <remarks>Existing files are preserved when the catalog cannot be read. Requires role MetaXtract.Generator.</remarks>

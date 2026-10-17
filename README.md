@@ -33,9 +33,11 @@ browser. Server output goes to `backend.log` in the repository root. **`scripts\
   Either pair can stop an instance started by the other. If scripts are blocked by the execution
   policy, run `powershell -ExecutionPolicy Bypass -File .\scripts\Start.ps1` or use the `.bat` files, which
   are not affected by the policy.
-- The page shows backend status, the configured provider, server and database, the output directory,
-  a Generate/Regenerate button, the result of the last run (counts, errors, warnings) and the
-  generated files.
+- The page shows backend status, summary metrics (tables, files, last run), the database connection
+  (read-only; **All settings** opens the full effective configuration, never passwords or keys), the
+  output folder, a Generate/Regenerate button with the last run's counts, errors and warnings, and the
+  generated files with search, preview, download and **Download all** (zip). Light and dark themes;
+  the choice is remembered in the browser.
 - Generating requires an API key with the `MetaXtract.Generator` role (see [Run](#run)). Enter it in the
   page; it is kept only for the browser session.
 - UI development: run the backend, then `npm run dev` in `src/metaxtract-ui`
@@ -142,6 +144,9 @@ Invoke-RestMethod http://localhost:5277/api/database/tables/dbo/Orders/data -Hea
 | POST | `/api/database/generate` | role `MetaXtract.Generator` | Run summary. `409` if a run is already in progress, `503` if the catalog could not be read (existing files are kept). |
 | GET | `/api/database/status` | none by default ¹ | Configured target, output directory, whether a run is in progress, last run summary (no database connection) |
 | GET | `/api/database/files` | none by default ¹ | Files in the output directory |
+| GET | `/api/database/files/content?path=` | none by default ¹; `*.data.json` needs role `MetaXtract.DataReader` | One generated file (JSON or Markdown, subfolders allowed) |
+| GET | `/api/database/files/archive` | none by default ¹ | All generated files as a zip; sample-data files only with role `MetaXtract.DataReader` (count left out in `X-MetaXtract-Skipped`) |
+| GET | `/api/database/configuration` | none by default ¹ | Effective settings: connection (server, database, authentication, encryption; never passwords), extraction, sampling, sanitization, security, output folder |
 | GET | `/api/database/overview` | none by default ¹ | `database.json` |
 | GET | `/api/database/tables?schema=` | none by default ¹ | Table index from `database.json` |
 | GET | `/api/database/tables/{schema}/{table}` | none by default ¹ | `{schema}.{table}.json` |

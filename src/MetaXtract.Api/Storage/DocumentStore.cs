@@ -75,6 +75,23 @@ public sealed class DocumentStore
 
     public bool Exists(string fileName) => GetExistingPath(fileName) is not null;
 
+    /// <summary>
+    /// Full path of an existing file listed by <see cref="ListFiles"/> ('/'-separated, subfolders allowed),
+    /// or null. Rejects rooted paths, '..' segments and hidden or temp files, so nothing outside the
+    /// output folder can be read.
+    /// </summary>
+    public string? GetListedFilePath(string relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath) || relativePath.Contains(':'))
+            return null;
+        var segments = relativePath.Split('/', '\\');
+        if (segments.Any(s => s.Length == 0 || s.StartsWith('.')))
+            return null;
+        var root = Path.TrimEndingDirectorySeparator(DirectoryPath) + Path.DirectorySeparatorChar;
+        var full = Path.GetFullPath(Path.Combine(DirectoryPath, Path.Combine(segments)));
+        return full.StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(full) ? full : null;
+    }
+
     public void Delete(string fileName)
     {
         var path = ResolvePath(fileName);
@@ -91,7 +108,7 @@ public sealed class DocumentStore
         if (!Directory.Exists(DirectoryPath))
             return [];
         return new DirectoryInfo(DirectoryPath).EnumerateFiles("*", SearchOption.AllDirectories)
-            .Where(f => !f.Name.StartsWith('.'))
+            .Where(f => !Path.GetRelativePath(DirectoryPath, f.FullName).Split(Path.DirectorySeparatorChar).Any(s => s.StartsWith('.')))
             .Select(f =>
             {
                 var relative = Path.GetRelativePath(DirectoryPath, f.FullName).Replace('\\', '/');

@@ -47,6 +47,42 @@ export interface GeneratedFile {
   lastModifiedUtc: string;
 }
 
+export interface ConnectionDescription {
+  provider: string;
+  server: string | null;
+  port: number | null;
+  database: string | null;
+  authentication: string;
+  userName: string | null;
+  encryption: string | null;
+  trustServerCertificate: boolean | null;
+  readOnly: boolean;
+  applicationName: string;
+  error: string | null;
+}
+
+export interface BackendConfiguration {
+  connection: ConnectionDescription;
+  extraction: {
+    commandTimeoutSeconds: number;
+    includeSchemas: string[];
+    excludeSchemas: string[];
+    exactRowCounts: boolean;
+    includeModuleDefinitions: boolean;
+    removeStaleFiles: boolean;
+  };
+  sampling: { maxRowsPerTable: number; maxStringLength: number; fullProfileMaxRows: number };
+  sanitization: {
+    scrubFreeText: boolean;
+    maskingKeyConfigured: boolean;
+    excludeColumns: number;
+    maskColumns: number;
+    allowColumns: number;
+  };
+  security: { apiKeyCount: number; requireAuthForMetadata: boolean };
+  outputDirectory: string;
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -56,7 +92,9 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+const keyHeader = (apiKey?: string): Record<string, string> => (apiKey ? { 'X-API-Key': apiKey } : {});
+
+async function send(path: string, init: RequestInit | undefined, forbidden: string): Promise<Response> {
   let response: Response;
   try {
     response = await fetch(path, { ...init, headers: { Accept: 'application/json', ...init?.headers } });
@@ -72,18 +110,41 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       /* non-JSON error body */
     }
     if (response.status === 401) message = 'API key missing or invalid.';
-    if (response.status === 403) message = 'This API key does not have the MetaXtract.Generator role.';
+    if (response.status === 403) message = forbidden;
     throw new ApiError(message, response.status);
   }
+  return response;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await send(path, init, 'This API key does not have the MetaXtract.Generator role.');
   return (await response.json()) as T;
 }
+
+const DATA_READER_REQUIRED = 'Sample-data files need an API key with the MetaXtract.DataReader role.';
 
 export const api = {
   status: () => request<BackendStatus>('/api/database/status'),
   files: () => request<{ outputDirectory: string; files: GeneratedFile[] }>('/api/database/files'),
+  configuration: () => request<BackendConfiguration>('/api/database/configuration'),
   generate: (apiKey: string) =>
     request<GenerationResult>('/api/database/generate', {
       method: 'POST',
-      headers: { 'X-API-Key': apiKey },
+      headers: keyHeader(apiKey),
     }),
+  /** One generated file as a blob; sample-data files need a DataReader key. */
+  fileContent: async (path: string, apiKey?: string) => {
+    const response = await send(
+      `/api/database/files/content?path=${encodeURIComponent(path)}`,
+      { headers: keyHeader(apiKey) },
+      DATA_READER_REQUIRED,
+    );
+    return response.blob();
+  },
+  /** All generated files as one zip; skipped = sample-data files left out for lack of a DataReader key. */
+  archive: async (apiKey?: string) => {
+    const response = await send('/api/database/files/archive', { headers: keyHeader(apiKey) }, DATA_READER_REQUIRED);
+    const name = /filename="?([^";]+)"?/.exec(response.headers.get('Content-Disposition') ?? '')?.[1] ?? 'metaxtract.zip';
+    return { blob: await response.blob(), name, skipped: Number(response.headers.get('X-MetaXtract-Skipped') ?? 0) };
+  },
 };
