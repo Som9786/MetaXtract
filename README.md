@@ -3,18 +3,19 @@
 **Database Metadata & Snapshot Generator** · *Extract. Understand. Document.*
 
 MetaXtract is a small ASP.NET Core 9 Web API with a React UI. It reads a database **read-only** and
-writes sanitized, AI-ready JSON files to `docs/db/`. An AI model can later use these files to write
+writes sanitized, AI-ready JSON files to `data/extracted/`. An AI model can later use these files to write
 Markdown documentation and Mermaid ER diagrams without reconnecting to the database.
 
 ```
 MetaXtract.sln
 README.md                    This file (development)
 DEPLOYMENT.md                Setup steps for the target machine; Publish copies it into the package as README.md
-AI-DOCUMENTATION-PROMPT.md   Prompt for an AI assistant to write business documentation from docs/db/*.json
+AI-DOCUMENTATION-PROMPT.md   Prompt for an AI assistant to turn data/extracted/ into data/catalog/
 src/MetaXtract.Api/          Web API (also serves the UI from wwwroot/)
 src/metaxtract-ui/           MetaXtract UI (React + Vite)
 tests/MetaXtract.Api.Tests/  xUnit tests (sanitizer, classifier, read-only guard, catalog queries)
-docs/db/                     Generated output
+data/extracted/              MetaXtract export (generated JSON; git-ignored)
+data/catalog/                AI documentation and UI data (written by the AI prompt; git-ignored)
 scripts/                     All scripts:
   Start / Stop (.bat, .ps1)    launch / stop MetaXtract from source (development)
   Publish (.bat, .ps1)         build a ready-to-run package for another machine (e.g. a VDI)
@@ -55,7 +56,7 @@ Double-click **`scripts\Publish.bat`**, or run `.\scripts\Publish.ps1`. It:
 2. publishes the backend in **Release** as a single self-contained `MetaXtract.Api.exe` for `win-x64`
    (the .NET runtime and all DLLs are inside it);
 3. adds the package `Start`/`Stop` scripts (the `scripts\Deploy-*` files, renamed without the
-   prefix), `DEPLOYMENT.md` (as `README.md`) and an empty `docs\db` folder;
+   prefix), `DEPLOYMENT.md` (as `README.md`) and an empty `data\extracted` folder;
 4. zips everything.
 
 Output: `publish\MetaXtract\` (about 106 MB) and `publish\MetaXtract.zip` (about 45 MB):
@@ -67,13 +68,13 @@ Start.bat / Start.ps1         start and open the browser
 Stop.bat  / Stop.ps1          stop
 README.md                     setup steps
 wwwroot\                      UI files
-docs\db\                      generated files
+data\extracted\               generated files
 ```
 
 | Option | Effect |
 |---|---|
 | `-FrameworkDependent` | Much smaller package; the target needs the ASP.NET Core 9 runtime installed |
-| `-IncludeDocs` | Copies the current `docs\db` files into the package |
+| `-IncludeData` | Copies the current `data\extracted` and `data\catalog` files into the package |
 | `-NoZip` | Skips the zip |
 
 Each run replaces `publish\MetaXtract\`. Edit settings on the target machine, not in that folder.
@@ -100,7 +101,7 @@ Each run replaces `publish\MetaXtract\`. Edit settings on the target machine, no
 | `Stop.bat` | `.\Stop.ps1` |
 
 MetaXtract opens at http://localhost:5277. Set `METAXTRACT_PORT` (or `.\Start.ps1 -Port 5300`) to use
-another port. Generated files are written to `docs\db` inside the package folder, and the server log
+another port. Generated files are written to `data\extracted` inside the package folder, and the server log
 is `metaxtract.log`.
 
 How the package differs from the development setup:
@@ -112,7 +113,8 @@ How the package differs from the development setup:
 
 To update the target machine, run `scripts\Publish.bat` again and copy the new files over the old folder, **except
 `appsettings.json`**: keep your edited copy (back it up first; it holds the
-password) and the `docs\db` folder.
+password) and the `data` folder. Updating from a build that used `docs\db`: move its files to
+`data\extracted`, or simply generate again.
 
 ## Run
 
@@ -189,7 +191,7 @@ looked up in `database.json`, never built from the URL.
 | | `Username`, `Password` | – | Merged into the connection string at runtime. Use user-secrets or env vars (`Database__Password`). |
 | | `IncludeSchemas` / `ExcludeSchemas` | all | |
 | | `ExactRowCounts` | `false` | `COUNT_BIG(*)` instead of catalog counts |
-| `Documentation` | `OutputDirectory` | `docs/db` | Relative to the folder MetaXtract runs from; `appsettings.Development.json` sets `../../docs/db` (the repository's `docs/db`) |
+| `Documentation` | `OutputDirectory` | `data/extracted` | Relative to the folder MetaXtract runs from; `appsettings.Development.json` sets `../../data/extracted` (the repository's `data/extracted`) |
 | | `IncludeModuleDefinitions` | `true` | Trigger source code in table JSON |
 | | `RemoveStaleFiles` | `true` | Deletes files of dropped tables, only after a fully successful run |
 | `Sampling` | `MaxRowsPerTable` | `100` | |

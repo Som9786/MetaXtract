@@ -10,14 +10,14 @@
 .EXAMPLE
     .\scripts\Publish.ps1
 .EXAMPLE
-    .\scripts\Publish.ps1 -FrameworkDependent -IncludeDocs
+    .\scripts\Publish.ps1 -FrameworkDependent -IncludeData
 #>
 [CmdletBinding()]
 param(
     # Smaller package that requires the ASP.NET Core 9 runtime on the target machine.
     [switch]$FrameworkDependent,
-    # Copy the current docs\db files into the package.
-    [switch]$IncludeDocs,
+    # Copy the current data\extracted and data\catalog files into the package.
+    [switch]$IncludeData,
     # Skip creating the zip file.
     [switch]$NoZip,
     [string]$Runtime = 'win-x64'
@@ -71,10 +71,17 @@ Get-ChildItem $PSScriptRoot -Filter 'Deploy-*' -File | ForEach-Object {
     Copy-Item $_.FullName (Join-Path $output ($_.Name -replace '^Deploy-', '')) -Force
 }
 Copy-Item (Join-Path $root 'DEPLOYMENT.md') (Join-Path $output 'README.md') -Force
-$docs = Join-Path $output 'docs\db'
-New-Item -ItemType Directory -Path $docs -Force | Out-Null
-if ($IncludeDocs) {
-    Copy-Item (Join-Path $root 'docs\db\*') $docs -Recurse -Force
+# data\extracted receives the generated files; data\catalog holds the AI documentation, if any.
+New-Item -ItemType Directory -Path (Join-Path $output 'data\extracted') -Force | Out-Null
+if ($IncludeData) {
+    foreach ($folder in 'data\extracted', 'data\catalog') {
+        $source = Join-Path $root $folder
+        if (Test-Path $source) {
+            $target = Join-Path $output $folder
+            New-Item -ItemType Directory -Path $target -Force | Out-Null
+            Copy-Item (Join-Path $source '*') $target -Recurse -Force
+        }
+    }
 }
 
 # 4. Zip

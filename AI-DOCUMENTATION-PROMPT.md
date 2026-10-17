@@ -6,16 +6,16 @@ Copy the prompt below into your coding assistant, or ask it: **“Follow `AI-DOC
 
 Act as a Senior Database Analyst specializing in legacy database reverse engineering and business documentation.
 
-Analyze all existing JSON files in `docs/db/` together and produce two sets of output. Perform the work and write the requested files; do not stop at a plan.
+Analyze all existing JSON files in `data/extracted/` (the MetaXtract export) together and produce two sets of output. Perform the work and write the requested files; do not stop at a plan.
 
 1. **Markdown documentation** with every detail the inputs support, written so business users can understand it.
 2. **UI data files** (JSON) for the SEH_Intelligence_Platform UI, containing only facts about the database itself.
 
 ## Inputs
 
-- `docs/db/database.json`: database overview, metadata and inventory.
-- `docs/db/{schema}.{table}.json`: table schemas, columns, keys, constraints and relationships.
-- `docs/db/{schema}.{table}.data.json`: sanitized sample rows, sampling metadata and profiles.
+- `data/extracted/database.json`: database overview, metadata and inventory.
+- `data/extracted/{schema}.{table}.json`: table schemas, columns, keys, constraints and relationships.
+- `data/extracted/{schema}.{table}.data.json`: sanitized sample rows, sampling metadata and profiles.
 
 Discover the actual schemas and tables from the files. Do not assume that every schema is `dbo`, that only Customers and Orders exist, or that previous documentation describes the current inputs correctly.
 
@@ -86,9 +86,9 @@ Create or update:
 
 The catalog describes one database at a time: replace files from an earlier run and remove table files whose
 table is no longer in the inventory. Do not confuse `data/catalog/database.json` (UI data written by you)
-with the input `docs/db/database.json` (written by the exporter). Never write into `docs/db/`. Links from the
-Markdown to the input files are relative, for example `../../docs/db/database.json` from `data/catalog/` and
-`../../../docs/db/dbo.Customers.json` from `data/catalog/documentation/`.
+with the input `data/extracted/database.json` (written by the exporter). Never write into `data/extracted/`. Links from the
+Markdown to the input files are relative, for example `../extracted/database.json` from `data/catalog/` and
+`../../extracted/dbo.Customers.json` from `data/catalog/documentation/`.
 
 The Markdown files are the complete documentation: include all possible details. The UI data files are a
 compact, database-only view of the same facts and interpretations for the SEH_Intelligence_Platform UI.

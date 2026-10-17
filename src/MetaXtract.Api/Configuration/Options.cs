@@ -41,7 +41,7 @@ public sealed class DocumentationOptions
     public const string SectionName = "Documentation";
 
     /// <summary>Output folder. Relative paths are resolved against the application content root.</summary>
-    public string OutputDirectory { get; set; } = "docs/db";
+    public string OutputDirectory { get; set; } = "data/extracted";
 
     /// <summary>Include trigger source code in table JSON.</summary>
     public bool IncludeModuleDefinitions { get; set; } = true;

@@ -38,7 +38,7 @@ The Windows account that runs MetaXtract needs read access to the database (`db_
 MetaXtract opens at http://localhost:5277. To use another port, set the environment variable
 `METAXTRACT_PORT` or run `.\Start.ps1 -Port 5300`.
 
-Generated files go to `docs\db` in this folder. The server log is `metaxtract.log`.
+Generated files go to `data\extracted` in this folder. The server log is `metaxtract.log`.
 
 ## 3. Sign in
 
@@ -46,8 +46,9 @@ Sign in with user `admin` and the password you set in `appsettings.json` (step 1
 passwords in a row lock sign-in for 5 minutes. To change the password, edit it in `appsettings.json`;
 everyone signed in is signed out automatically.
 
-When you copy a new build over this folder, keep your `appsettings.json`: it holds the password and the
-database settings.
+When you copy a new build over this folder, keep your `appsettings.json` (it holds the password and the
+database settings) and the `data` folder. If the old build wrote to `docs\db`, move those files to
+`data\extracted` or simply generate again.
 
 ## Troubleshooting
 
