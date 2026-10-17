@@ -4,7 +4,7 @@
 .DESCRIPTION
     Builds the UI, publishes the backend in Release (self-contained by default, so the target needs
     no .NET install), adds the scripts\Deploy-* files without the prefix (Deploy-Start.bat becomes
-    Start.bat) and docs\README-VDI.md, and zips the result.
+    Start.bat) and docs\README-Deploy.md as README.md, and zips the result.
 
     Output: publish\MetaXtract\ and publish\MetaXtract.zip (in the repository root)
 .EXAMPLE
@@ -66,11 +66,11 @@ foreach ($unused in 'appsettings.Development.json', 'web.config', 'MetaXtract.Ap
 }
 
 # 3. Run-only scripts and instructions (scripts\Deploy-Start.bat -> Start.bat, ...)
-Write-Host '==> Add Start/Stop scripts and README-VDI.md' -ForegroundColor Cyan
+Write-Host '==> Add Start/Stop scripts and README.md' -ForegroundColor Cyan
 Get-ChildItem $PSScriptRoot -Filter 'Deploy-*' -File | ForEach-Object {
     Copy-Item $_.FullName (Join-Path $output ($_.Name -replace '^Deploy-', '')) -Force
 }
-Copy-Item (Join-Path $root 'docs\README-VDI.md') $output -Force
+Copy-Item (Join-Path $root 'docs\README-Deploy.md') (Join-Path $output 'README.md') -Force
 $docs = Join-Path $output 'docs\db'
 New-Item -ItemType Directory -Path $docs -Force | Out-Null
 if ($IncludeDocs) {
@@ -88,4 +88,4 @@ $sizeMb = [math]::Round(((Get-ChildItem $output -Recurse -File | Measure-Object 
 Write-Host ''
 Write-Host "Package ready: $output ($sizeMb MB)" -ForegroundColor Green
 if (-not $NoZip) { Write-Host "Zip:           $zip ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB)" -ForegroundColor Green }
-Write-Host 'Next: copy it to the VDI, edit appsettings.json, run Start.bat. See README-VDI.md.'
+Write-Host 'Next: copy it to the target machine, edit appsettings.json, run Start.bat. See README.md.'

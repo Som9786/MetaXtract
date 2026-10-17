@@ -12,7 +12,7 @@ src/MetaXtract.Api/          Web API (also serves the UI from wwwroot/)
 src/metaxtract-ui/           MetaXtract UI (React + Vite)
 tests/MetaXtract.Api.Tests/  xUnit tests (sanitizer, classifier, read-only guard, catalog queries)
 docs/db/                     Generated output
-docs/README-VDI.md           Setup steps for the VDI; Publish copies it into the package
+docs/README-Deploy.md        Setup steps for the target machine; Publish copies it into the package as README.md
 scripts/                     All scripts:
   Start / Stop (.bat, .ps1)    launch / stop MetaXtract from source (development)
   Publish (.bat, .ps1)         build a ready-to-run package for another machine (e.g. a VDI)
@@ -39,7 +39,7 @@ browser. Server output goes to `backend.log` in the repository root. **`scripts\
 - UI development: run the backend, then `npm run dev` in `src/metaxtract-ui`
   (http://localhost:5178, `/api` is proxied to port 5277).
 
-## Deploy to a VDI (or any other Windows machine)
+## Deploy to another Windows machine (VDI, server, ...)
 
 The target machine does not need the source code, the .NET SDK or Node.js.
 
@@ -51,7 +51,7 @@ Double-click **`scripts\Publish.bat`**, or run `.\scripts\Publish.ps1`. It:
 2. publishes the backend in **Release** as a single self-contained `MetaXtract.Api.exe` for `win-x64`
    (the .NET runtime and all DLLs are inside it);
 3. adds the package `Start`/`Stop` scripts (the `scripts\Deploy-*` files, renamed without the
-   prefix), `docs\README-VDI.md` and an empty `docs\db` folder;
+   prefix), `docs\README-Deploy.md` (as `README.md`) and an empty `docs\db` folder;
 4. zips everything.
 
 Output: `publish\MetaXtract\` (about 106 MB) and `publish\MetaXtract.zip` (about 45 MB):
@@ -61,7 +61,7 @@ MetaXtract.Api.exe            the app
 appsettings.json              settings for this machine (the only file to edit)
 Start.bat / Start.ps1         start and open the browser
 Stop.bat  / Stop.ps1          stop
-README-VDI.md                 setup steps
+README.md                     setup steps
 wwwroot\                      UI files
 docs\db\                      generated files
 ```
@@ -74,23 +74,23 @@ docs\db\                      generated files
 
 Each run replaces `publish\MetaXtract\`. Edit settings on the target machine, not in that folder.
 
-### 2. Copy and configure (on the VDI)
+### 2. Copy and configure (on the target machine)
 
-1. Copy `MetaXtract.zip` to the VDI and extract it, for example to `C:\Tools\MetaXtract`.
+1. Copy `MetaXtract.zip` to the target machine and extract it, for example to `C:\Tools\MetaXtract`.
 2. Edit `appsettings.json` in that folder:
-   - **`Server=`** in `Database:ConnectionStrings:SqlServer`: the SQL Server the VDI should read from.
-     `localhost` only works if SQL Server runs on the VDI.
+   - **`Server=`** in `Database:ConnectionStrings:SqlServer`: the SQL Server the machine should read from.
+     `localhost` only works if SQL Server runs on that machine.
    - **`Security:ApiKeys`**: add a key with the `MetaXtract.Generator` role. Store only its SHA-256 hash
-     (`KeySha256`). `README-VDI.md` in the package has the PowerShell command to compute it.
+     (`KeySha256`). `README.md` in the package has the PowerShell command to compute it.
 3. Optional but recommended: set the masking key as a user environment variable so mask tokens stay
    stable between runs (use the same value as on your development machine for identical tokens):
    ```powershell
    [Environment]::SetEnvironmentVariable('Sanitization__MaskingKey', '<secret>', 'User')
    ```
-4. Make sure your VDI Windows account can read the database (`db_datareader` and `VIEW DEFINITION`)
-   and that the VDI can reach the SQL Server over the network.
+4. Make sure the Windows account that runs MetaXtract can read the database (`db_datareader` and `VIEW DEFINITION`)
+   and that the machine can reach the SQL Server over the network.
 
-### 3. Run (on the VDI)
+### 3. Run (on the target machine)
 
 | Batch (double-click) | PowerShell |
 |---|---|
@@ -108,7 +108,7 @@ How the package differs from the development setup:
 - Swagger (`/swagger`) is not available.
 - `Stop.bat` / `Stop.ps1` stop whatever listens on the port, so other copies are not affected.
 
-To update the VDI, run `scripts\Publish.bat` again and copy the new files over the old folder, **except
+To update the target machine, run `scripts\Publish.bat` again and copy the new files over the old folder, **except
 `appsettings.json`**: keep your edited copy (back it up first) and the `docs\db` folder.
 
 ## Run

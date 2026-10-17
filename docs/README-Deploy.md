@@ -1,4 +1,4 @@
-# MetaXtract – running on a VDI
+# MetaXtract – deployment
 
 **Database Metadata & Snapshot Generator** · *Extract. Understand. Document.*
 
@@ -8,8 +8,8 @@ This folder is a ready-to-run build. You do not need the source code, the .NET S
 
 Open `appsettings.json` in a text editor:
 
-1. **Database:** set `Server=` in `Database:ConnectionStrings:SqlServer` to the SQL Server this VDI
-   should read from. `localhost` only works if SQL Server runs on the VDI itself.
+1. **Database:** set `Server=` in `Database:ConnectionStrings:SqlServer` to the SQL Server this machine
+   should read from. `localhost` only works if SQL Server runs on this machine itself.
 2. **API key** (needed to generate files). Pick any long random key, then put its SHA-256 hash in
    `Security:ApiKeys`. Get the hash in PowerShell:
 
@@ -19,7 +19,7 @@ Open `appsettings.json` in a text editor:
    ```
 
    ```json
-   "ApiKeys": [ { "Name": "vdi", "KeySha256": "<the 64-character hash>", "Roles": [ "MetaXtract.Generator", "MetaXtract.DataReader" ] } ]
+   "ApiKeys": [ { "Name": "deploy", "KeySha256": "<the 64-character hash>", "Roles": [ "MetaXtract.Generator", "MetaXtract.DataReader" ] } ]
    ```
 
    You type the key itself (not the hash) into the MetaXtract page.
@@ -31,8 +31,8 @@ Open `appsettings.json` in a text editor:
    [Environment]::SetEnvironmentVariable('Sanitization__MaskingKey', 'another-long-random-secret', 'User')
    ```
 
-The Windows account you use on the VDI needs read access to the database (`db_datareader` and
-`VIEW DEFINITION`), and the VDI must be able to reach the SQL Server over the network.
+The Windows account that runs MetaXtract needs read access to the database (`db_datareader` and
+`VIEW DEFINITION`), and this machine must be able to reach the SQL Server over the network.
 
 ## 2. Start and stop
 
