@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
     Starts MetaXtract from this published folder and opens the browser. No .NET SDK or Node.js needed.
+    Package script (scripts\Deploy-Start.ps1 in the repository; Publish copies it here as Start.ps1).
 .EXAMPLE
     .\Start.ps1
 .EXAMPLE

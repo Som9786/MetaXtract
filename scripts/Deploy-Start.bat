@@ -1,4 +1,5 @@
 @echo off
+rem Package script (scripts\Deploy-Start.bat in the repository; Publish copies it here as Start.bat).
 rem Starts MetaXtract from this published folder and opens the browser.
 rem No .NET SDK or Node.js is needed. Port: 5277, or set METAXTRACT_PORT.
 setlocal

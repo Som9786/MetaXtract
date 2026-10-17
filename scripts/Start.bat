@@ -1,9 +1,9 @@
 @echo off
 rem Starts MetaXtract - Database Metadata & Snapshot Generator (single .NET process serving API + UI)
-rem Usage: Start.bat           build UI only if it has never been built
-rem        Start.bat rebuild   always rebuild the UI first
+rem Usage: scripts\Start.bat           build UI only if it has never been built
+rem        scripts\Start.bat rebuild   always rebuild the UI first
 setlocal
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 set "PORT=5277"
 set "URL=http://localhost:%PORT%"

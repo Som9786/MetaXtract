@@ -12,22 +12,23 @@ src/MetaXtract.Api/          Web API (also serves the UI from wwwroot/)
 src/metaxtract-ui/           MetaXtract UI (React + Vite)
 tests/MetaXtract.Api.Tests/  xUnit tests (sanitizer, classifier, read-only guard, catalog queries)
 docs/db/                     Generated output
-Start.bat / Stop.bat         Launch / stop MetaXtract (batch)
-Start.ps1 / Stop.ps1         Launch / stop MetaXtract (PowerShell, same behaviour)
-Publish.bat / Publish.ps1    Build a ready-to-run package for another machine (e.g. a VDI)
-deploy/                      Start/Stop scripts and README-VDI.md copied into that package
+scripts/                     All scripts:
+  Start / Stop (.bat, .ps1)    launch / stop MetaXtract from source (development)
+  Publish (.bat, .ps1)         build a ready-to-run package for another machine (e.g. a VDI)
+  Deploy-*                     package-only files; Publish copies them without the prefix
+                               (Deploy-Start.bat -> Start.bat, Deploy-README-VDI.md -> README-VDI.md)
 ```
 
 ## MetaXtract UI
 
-Double-click **`Start.bat`**. It builds the UI the first time (requires Node.js and npm), builds and
+Double-click **`scripts\Start.bat`**. It builds the UI the first time (requires Node.js and npm), builds and
 starts the backend as one process on http://localhost:5277, waits until it responds, and opens the
-browser. Server output goes to `backend.log`. **`Stop.bat`** stops it.
+browser. Server output goes to `backend.log` in the repository root. **`scripts\Stop.bat`** stops it.
 
-- `Start.bat rebuild` rebuilds the UI after changes in `src/metaxtract-ui`.
-- PowerShell alternative: `.\Start.ps1` (options `-Rebuild`, `-NoBrowser`, `-Port`) and `.\Stop.ps1`.
+- `scripts\Start.bat rebuild` rebuilds the UI after changes in `src/metaxtract-ui`.
+- PowerShell alternative: `.\scripts\Start.ps1` (options `-Rebuild`, `-NoBrowser`, `-Port`) and `.\scripts\Stop.ps1`.
   Either pair can stop an instance started by the other. If scripts are blocked by the execution
-  policy, run `powershell -ExecutionPolicy Bypass -File .\Start.ps1` or use the `.bat` files, which
+  policy, run `powershell -ExecutionPolicy Bypass -File .\scripts\Start.ps1` or use the `.bat` files, which
   are not affected by the policy.
 - The page shows backend status, the configured provider, server and database, the output directory,
   a Generate/Regenerate button, the result of the last run (counts, errors, warnings) and the
@@ -43,13 +44,13 @@ The target machine does not need the source code, the .NET SDK or Node.js.
 
 ### 1. Build the package (on your development machine)
 
-Double-click **`Publish.bat`**, or run `.\Publish.ps1`. It:
+Double-click **`scripts\Publish.bat`**, or run `.\scripts\Publish.ps1`. It:
 
 1. builds the UI into `src/MetaXtract.Api/wwwroot`;
 2. publishes the backend in **Release** as a single self-contained `MetaXtract.Api.exe` for `win-x64`
    (the .NET runtime and all DLLs are inside it);
-3. adds the run-only `Start`/`Stop` scripts and `README-VDI.md` from `deploy/`, plus an empty
-   `docs\db` folder;
+3. adds the package `Start`/`Stop` scripts and `README-VDI.md` (the `scripts\Deploy-*` files,
+   renamed without the prefix), plus an empty `docs\db` folder;
 4. zips everything.
 
 Output: `publish\MetaXtract\` (about 106 MB) and `publish\MetaXtract.zip` (about 45 MB):
@@ -106,7 +107,7 @@ How the package differs from the development setup:
 - Swagger (`/swagger`) is not available.
 - `Stop.bat` / `Stop.ps1` stop whatever listens on the port, so other copies are not affected.
 
-To update the VDI, run `Publish.bat` again and copy the new files over the old folder, **except
+To update the VDI, run `scripts\Publish.bat` again and copy the new files over the old folder, **except
 `appsettings.json`**: keep your edited copy (back it up first) and the `docs\db` folder.
 
 ## Run

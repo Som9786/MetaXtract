@@ -3,13 +3,14 @@
     Builds a ready-to-run MetaXtract package for another machine (for example a VDI).
 .DESCRIPTION
     Builds the UI, publishes the backend in Release (self-contained by default, so the target needs
-    no .NET install), adds the run-only scripts from .\deploy and zips the result.
+    no .NET install), adds the scripts\Deploy-* files without the prefix (Deploy-Start.bat becomes
+    Start.bat) and zips the result.
 
-    Output: publish\MetaXtract\ and publish\MetaXtract.zip
+    Output: publish\MetaXtract\ and publish\MetaXtract.zip (in the repository root)
 .EXAMPLE
-    .\Publish.ps1
+    .\scripts\Publish.ps1
 .EXAMPLE
-    .\Publish.ps1 -FrameworkDependent -IncludeDocs
+    .\scripts\Publish.ps1 -FrameworkDependent -IncludeDocs
 #>
 [CmdletBinding()]
 param(
@@ -23,10 +24,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$root = $PSScriptRoot
+$root = Split-Path $PSScriptRoot -Parent
 $api = Join-Path $root 'src\MetaXtract.Api'
 $web = Join-Path $root 'src\metaxtract-ui'
-$deploy = Join-Path $root 'deploy'
 $publishRoot = Join-Path $root 'publish'
 $output = Join-Path $publishRoot 'MetaXtract'
 $zip = Join-Path $publishRoot 'MetaXtract.zip'
@@ -65,9 +65,11 @@ foreach ($unused in 'appsettings.Development.json', 'web.config', 'MetaXtract.Ap
     Remove-Item (Join-Path $output $unused) -ErrorAction SilentlyContinue
 }
 
-# 3. Run-only scripts, settings template and instructions
-Write-Host '==> Add scripts and settings' -ForegroundColor Cyan
-Copy-Item (Join-Path $deploy '*') $output -Force
+# 3. Run-only scripts and instructions (scripts\Deploy-Start.bat -> Start.bat, ...)
+Write-Host '==> Add Start/Stop scripts and README-VDI.md' -ForegroundColor Cyan
+Get-ChildItem $PSScriptRoot -Filter 'Deploy-*' -File | ForEach-Object {
+    Copy-Item $_.FullName (Join-Path $output ($_.Name -replace '^Deploy-', '')) -Force
+}
 $docs = Join-Path $output 'docs\db'
 New-Item -ItemType Directory -Path $docs -Force | Out-Null
 if ($IncludeDocs) {

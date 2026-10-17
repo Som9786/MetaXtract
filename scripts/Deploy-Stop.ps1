@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
     Stops MetaXtract started from this folder (by port, so other copies are not affected).
+    Package script (scripts\Deploy-Stop.ps1 in the repository; Publish copies it here as Stop.ps1).
 #>
 [CmdletBinding()]
 param([int]$Port = $(if ($env:METAXTRACT_PORT) { [int]$env:METAXTRACT_PORT } else { 5277 }))

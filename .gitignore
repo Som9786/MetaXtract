@@ -22,7 +22,7 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# UI build output, served by the API; recreated by Start.bat / Publish.bat
+# UI build output, served by the API; recreated by scripts/Start.bat / scripts/Publish.bat
 src/MetaXtract.Api/wwwroot/
 
 # ---------------------------------------------------------------------------

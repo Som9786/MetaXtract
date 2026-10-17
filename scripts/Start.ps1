@@ -6,9 +6,9 @@
     builds the backend, starts it as one process (API + UI) on http://localhost:5277, waits until it
     responds and opens the browser. Server output goes to backend.log.
 .EXAMPLE
-    .\Start.ps1
+    .\scripts\Start.ps1
 .EXAMPLE
-    .\Start.ps1 -Rebuild
+    .\scripts\Start.ps1 -Rebuild
 #>
 [CmdletBinding()]
 param(
@@ -23,7 +23,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$root = $PSScriptRoot
+$root = Split-Path $PSScriptRoot -Parent
 $url = "http://localhost:$Port"
 $api = Join-Path $root 'src\MetaXtract.Api'
 $web = Join-Path $root 'src\metaxtract-ui'
@@ -71,7 +71,7 @@ try {
     Write-Host "Starting MetaXtract on $url (log: backend.log)..."
     # Same launch as Start.bat, so Stop.bat and Stop.ps1 can stop either one.
     Start-Process cmd -WorkingDirectory $root -WindowStyle Minimized -ArgumentList @(
-        '/c', "title MetaXtract && dotnet run --project `"$api`" --no-build --launch-profile http > `"$log`" 2>&1")
+        '/c', "title MetaXtract && dotnet run --project `"$api`" --no-build --launch-profile http -- --urls $url > `"$log`" 2>&1")
 
     Write-Host 'Waiting for the backend to become ready...'
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)

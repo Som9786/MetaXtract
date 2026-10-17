@@ -1,4 +1,5 @@
 @echo off
+rem Package script (scripts\Deploy-Stop.bat in the repository; Publish copies it here as Stop.bat).
 rem Stops MetaXtract started from this folder (by port, so other copies are not affected).
 setlocal
 if "%METAXTRACT_PORT%"=="" (set "PORT=5277") else (set "PORT=%METAXTRACT_PORT%")
