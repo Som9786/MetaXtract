@@ -10,14 +10,12 @@ import {
   type GenerationResult,
   type GenerationSummary,
   type Session,
-  type UserInfo,
 } from './api';
 import { Icon, type IconName } from './icons';
 
 const THEME_STORAGE = 'metaxtract.theme';
 const POLL_MS = 5000;
 const PREVIEW_LIMIT = 200_000;
-const MIN_PASSWORD = 8;
 
 // ---- Browser storage (best effort: private windows or blocked storage just skip it) ----
 
@@ -96,7 +94,6 @@ const KIND_LABEL: Record<GeneratedFile['kind'], string> = {
 };
 
 const PERMISSION_LABEL: Record<string, string> = {
-  [ROLES.admin]: 'Manage users',
   [ROLES.generator]: 'Generate',
   [ROLES.dataReader]: 'View sample data',
 };
@@ -212,7 +209,7 @@ export function App() {
   if (!session.signedIn)
     return (
       <AuthLayout theme={theme} onToggleTheme={toggleTheme}>
-        <SignInForm key={session.setupRequired ? 'setup' : 'login'} setup={session.setupRequired} onDone={() => void loadSession()} />
+        <SignInForm configured={session.configured} onDone={() => void loadSession()} />
       </AuthLayout>
     );
 
@@ -274,22 +271,18 @@ function FormError({ error }: { error: string | null }) {
   ) : null;
 }
 
-function SignInForm({ setup, onDone }: { setup: boolean; onDone: () => void }) {
-  const [userName, setUserName] = useState('');
+function SignInForm({ configured, onDone }: { configured: boolean; onDone: () => void }) {
+  const [userName, setUserName] = useState('admin');
   const [password, setPassword] = useState('');
-  const [confirm, setConfirm] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (setup && password.length < MIN_PASSWORD) return setError(`Use at least ${MIN_PASSWORD} characters for the password.`);
-    if (setup && password !== confirm) return setError('The two passwords do not match.');
     setBusy(true);
     try {
-      if (setup) await api.setup(userName.trim(), password);
-      else await api.login(userName.trim(), password);
+      await api.login(userName.trim(), password);
       onDone();
     } catch (err) {
       setError(errorText(err));
@@ -297,17 +290,37 @@ function SignInForm({ setup, onDone }: { setup: boolean; onDone: () => void }) {
     }
   };
 
+  if (!configured)
+    return (
+      <div className="auth-card">
+        <p className="eyebrow">
+          <Icon name="lock" style={{ width: 14, height: 14 }} /> SIGN IN
+        </p>
+        <h1>Set a password first</h1>
+        <p className="lead">Nobody can sign in until a password is set for MetaXtract.</p>
+        <ol className="guide-steps">
+          <li>
+            Open <code>appsettings.json</code> in the MetaXtract folder.
+          </li>
+          <li>
+            Under <code>"Security"</code>, set <code>"Password"</code> (the user name is <code>"UserName"</code>, normally{' '}
+            <code>admin</code>).
+          </li>
+          <li>Save the file and restart MetaXtract (Stop.bat, then Start.bat).</li>
+        </ol>
+        <button type="button" className="btn secondary auth-submit" onClick={onDone}>
+          I have set it — check again
+        </button>
+      </div>
+    );
+
   return (
     <form className="auth-card" onSubmit={(e) => void submit(e)}>
       <p className="eyebrow">
-        <Icon name={setup ? 'shield' : 'lock'} style={{ width: 14, height: 14 }} /> {setup ? 'FIRST-TIME SETUP' : 'SIGN IN'}
+        <Icon name="lock" style={{ width: 14, height: 14 }} /> SIGN IN
       </p>
-      <h1>{setup ? 'Create your account' : 'Sign in to MetaXtract'}</h1>
-      <p className="lead">
-        {setup
-          ? 'This is the first account on this MetaXtract. It can generate snapshots, view sample data and add other users.'
-          : 'Use the user name and password you were given.'}
-      </p>
+      <h1>Sign in to MetaXtract</h1>
+      <p className="lead">Use the user name and password from appsettings.json.</p>
       <FormError error={error} />
       <div className="field">
         <label htmlFor="userName">User name</label>
@@ -315,7 +328,6 @@ function SignInForm({ setup, onDone }: { setup: boolean; onDone: () => void }) {
           <input
             id="userName"
             autoComplete="username"
-            autoFocus
             required
             spellCheck={false}
             value={userName}
@@ -325,19 +337,12 @@ function SignInForm({ setup, onDone }: { setup: boolean; onDone: () => void }) {
       </div>
       <div className="field">
         <label htmlFor="password">Password</label>
-        <PasswordInput id="password" value={password} onChange={setPassword} autoComplete={setup ? 'new-password' : 'current-password'} />
-        {setup && <div className="fieldsmall">At least {MIN_PASSWORD} characters.</div>}
+        <PasswordInput id="password" value={password} onChange={setPassword} autoComplete="current-password" autoFocus />
       </div>
-      {setup && (
-        <div className="field">
-          <label htmlFor="confirm">Repeat password</label>
-          <PasswordInput id="confirm" value={confirm} onChange={setConfirm} autoComplete="new-password" />
-        </div>
-      )}
       <button type="submit" className="btn primary auth-submit" disabled={busy}>
-        {busy ? 'Please wait…' : setup ? 'Create account and sign in' : 'Sign in'}
+        {busy ? 'Please wait…' : 'Sign in'}
       </button>
-      {!setup && <p className="auth-foot">Forgot your password? Ask someone who manages users to set a new one.</p>}
+      <p className="auth-foot">Forgot the password? It is under Security → Password in appsettings.json.</p>
     </form>
   );
 }
@@ -348,8 +353,6 @@ type Dialog =
   | { kind: 'guide' }
   | { kind: 'configuration' }
   | { kind: 'preview'; file: GeneratedFile }
-  | { kind: 'password' }
-  | { kind: 'users' }
   | null;
 
 function Workspace({
@@ -376,7 +379,6 @@ function Workspace({
 
   const mayGenerate = session.roles.includes(ROLES.generator);
   const mayViewData = session.roles.includes(ROLES.dataReader);
-  const mayManageUsers = session.roles.includes(ROLES.admin);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -482,12 +484,7 @@ function Workspace({
               <Icon name="settings" />
               Configuration
             </button>
-            <UserMenu
-              session={session}
-              onPassword={() => setDialog({ kind: 'password' })}
-              onUsers={mayManageUsers ? () => setDialog({ kind: 'users' }) : undefined}
-              onSignOut={() => void signOut()}
-            />
+            <UserMenu session={session} onSignOut={() => void signOut()} />
           </div>
         </header>
 
@@ -553,16 +550,6 @@ function Workspace({
       {dialog?.kind === 'preview' && (
         <PreviewDialog file={dialog.file} onClose={() => setDialog(null)} onDownload={() => void downloadFile(dialog.file)} />
       )}
-      {dialog?.kind === 'password' && (
-        <PasswordDialog
-          onClose={() => setDialog(null)}
-          onSaved={() => {
-            setDialog(null);
-            showToast('Password changed.');
-          }}
-        />
-      )}
-      {dialog?.kind === 'users' && <UsersDialog currentUser={session.userName ?? ''} onClose={() => setDialog(null)} onToast={showToast} />}
       {toast && (
         <div className="toast" role="status">
           {toast}
@@ -572,17 +559,7 @@ function Workspace({
   );
 }
 
-function UserMenu({
-  session,
-  onPassword,
-  onUsers,
-  onSignOut,
-}: {
-  session: Session;
-  onPassword: () => void;
-  onUsers?: () => void;
-  onSignOut: () => void;
-}) {
+function UserMenu({ session, onSignOut }: { session: Session; onSignOut: () => void }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -618,14 +595,6 @@ function UserMenu({
             <strong>{session.userName}</strong>
             <span>{permissionText(session.roles)}</span>
           </div>
-          <button type="button" role="menuitem" onClick={pick(onPassword)}>
-            <Icon name="lock" /> Change password
-          </button>
-          {onUsers && (
-            <button type="button" role="menuitem" onClick={pick(onUsers)}>
-              <Icon name="settings" /> Manage users
-            </button>
-          )}
           <button type="button" role="menuitem" onClick={pick(onSignOut)}>
             <Icon name="arrow" /> Sign out
           </button>
@@ -747,7 +716,7 @@ function GenerateCard(props: {
         : busy
           ? [true, 'Generating snapshot…', 'Reading the catalog and sanitized samples. This can take a minute.']
           : !mayGenerate
-            ? [false, 'Your account cannot generate', 'You can view the files. Ask someone who manages users to allow generating.']
+            ? [false, 'Your account cannot generate', 'You can view the files, but this account is not allowed to generate.']
             : [true, 'Ready to generate', 'Existing files are kept if the database cannot be read.'];
 
   const label = busy ? 'Generating…' : hasFiles ? 'Regenerate snapshot' : 'Generate snapshot';
@@ -1080,8 +1049,8 @@ function GuideDialog({ onClose }: { onClose: () => void }) {
           under <code>ConnectionStrings</code>, then restart MetaXtract.
         </li>
         <li>
-          <strong>Sign in.</strong> The first time, the page asks you to create an account; that account can do everything.
-          Add colleagues under your name → <em>Manage users</em>, and choose what each of them may do.
+          <strong>Set the password.</strong> In the same file, set <code>Password</code> under <code>Security</code> (the user
+          name is <code>admin</code> unless you change <code>UserName</code>), then restart MetaXtract and sign in.
         </li>
         <li>
           <strong>Generate.</strong> Select <em>Generate snapshot</em>. The files appear under <em>Generated files</em>.
@@ -1090,8 +1059,8 @@ function GuideDialog({ onClose }: { onClose: () => void }) {
       <div className="security-note">
         <Icon name="help" />
         <span>
-          Accounts are stored in <code>users.json</code> next to <code>appsettings.json</code> (passwords only as salted hashes).
-          Keep a copy of it when you update MetaXtract. More detail is in <code>README.md</code>.
+          The password is stored as plain text in <code>appsettings.json</code>, so keep that file private. Keep your copy
+          when you update MetaXtract. More detail is in <code>README.md</code>.
         </span>
       </div>
       <div className="modal-foot">
@@ -1100,255 +1069,6 @@ function GuideDialog({ onClose }: { onClose: () => void }) {
         </button>
       </div>
     </Modal>
-  );
-}
-
-function PasswordDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
-  const [current, setCurrent] = useState('');
-  const [next, setNext] = useState('');
-  const [confirm, setConfirm] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    if (next.length < MIN_PASSWORD) return setError(`Use at least ${MIN_PASSWORD} characters for the new password.`);
-    if (next !== confirm) return setError('The two new passwords do not match.');
-    setBusy(true);
-    try {
-      await api.changePassword(current, next);
-      onSaved();
-    } catch (err) {
-      setError(errorText(err));
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Modal title="Change password" subtitle="Other browsers signed in with this account will be signed out." onClose={onClose}>
-      <form onSubmit={(e) => void submit(e)}>
-        <FormError error={error} />
-        <div className="field">
-          <label htmlFor="currentPassword">Current password</label>
-          <PasswordInput id="currentPassword" value={current} onChange={setCurrent} autoComplete="current-password" autoFocus />
-        </div>
-        <div className="field">
-          <label htmlFor="newPassword">New password</label>
-          <PasswordInput id="newPassword" value={next} onChange={setNext} autoComplete="new-password" />
-          <div className="fieldsmall">At least {MIN_PASSWORD} characters.</div>
-        </div>
-        <div className="field">
-          <label htmlFor="confirmPassword">Repeat new password</label>
-          <PasswordInput id="confirmPassword" value={confirm} onChange={setConfirm} autoComplete="new-password" />
-        </div>
-        <div className="modal-foot">
-          <button type="button" className="btn secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn primary" disabled={busy}>
-            {busy ? 'Saving…' : 'Change password'}
-          </button>
-        </div>
-      </form>
-    </Modal>
-  );
-}
-
-function UsersDialog({ currentUser, onClose, onToast }: { currentUser: string; onClose: () => void; onToast: (message: string) => void }) {
-  const [users, setUsers] = useState<UserInfo[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [resetFor, setResetFor] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      setUsers(await api.users());
-    } catch (e) {
-      setError(errorText(e));
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const remove = async (userName: string) => {
-    if (!window.confirm(`Remove ${userName}? They will be signed out and can no longer sign in.`)) return;
-    setError(null);
-    try {
-      await api.removeUser(userName);
-      onToast(`Removed ${userName}.`);
-      void load();
-    } catch (e) {
-      setError(errorText(e));
-    }
-  };
-
-  return (
-    <Modal title="Manage users" subtitle="Who can sign in to this MetaXtract, and what they may do." onClose={onClose} wide>
-      <FormError error={error} />
-      {users === null ? (
-        <p className="muted-text">Loading…</p>
-      ) : (
-        <ul className="user-list">
-          {users.map((u) => (
-            <li key={u.userName} className="user-row">
-              <span className="avatar" aria-hidden="true">
-                {u.userName.slice(0, 1).toUpperCase()}
-              </span>
-              <div className="user-main">
-                <b>
-                  {u.userName}
-                  {u.userName.toLowerCase() === currentUser.toLowerCase() && <span className="you-tag">you</span>}
-                </b>
-                <span>{permissionText(u.roles)}</span>
-              </div>
-              <button type="button" className="text-action" onClick={() => setResetFor(resetFor === u.userName ? null : u.userName)}>
-                Set password
-              </button>
-              {u.userName.toLowerCase() !== currentUser.toLowerCase() && (
-                <button type="button" className="text-action danger" onClick={() => void remove(u.userName)}>
-                  Remove
-                </button>
-              )}
-              {resetFor === u.userName && (
-                <ResetPasswordForm
-                  userName={u.userName}
-                  onDone={() => {
-                    setResetFor(null);
-                    onToast(`New password set for ${u.userName}.`);
-                  }}
-                />
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      <AddUserForm
-        onAdded={(userName) => {
-          onToast(`Added ${userName}.`);
-          void load();
-        }}
-      />
-      <div className="modal-foot">
-        <button type="button" className="btn secondary" onClick={onClose}>
-          Close
-        </button>
-      </div>
-    </Modal>
-  );
-}
-
-function ResetPasswordForm({ userName, onDone }: { userName: string; onDone: () => void }) {
-  const [password, setPassword] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    if (password.length < MIN_PASSWORD) return setError(`Use at least ${MIN_PASSWORD} characters.`);
-    setBusy(true);
-    try {
-      await api.resetPassword(userName, password);
-      onDone();
-    } catch (err) {
-      setError(errorText(err));
-      setBusy(false);
-    }
-  };
-
-  return (
-    <form className="inline-form" onSubmit={(e) => void submit(e)}>
-      <FormError error={error} />
-      <label htmlFor={`reset-${userName}`}>New password for {userName}</label>
-      <div className="inline-form-row">
-        <PasswordInput id={`reset-${userName}`} value={password} onChange={setPassword} autoComplete="new-password" autoFocus />
-        <button type="submit" className="btn primary small" disabled={busy}>
-          Save
-        </button>
-      </div>
-    </form>
-  );
-}
-
-function AddUserForm({ onAdded }: { onAdded: (userName: string) => void }) {
-  const [userName, setUserName] = useState('');
-  const [password, setPassword] = useState('');
-  const [canGenerate, setCanGenerate] = useState(true);
-  const [canViewData, setCanViewData] = useState(false);
-  const [canManageUsers, setCanManageUsers] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    if (password.length < MIN_PASSWORD) return setError(`Use at least ${MIN_PASSWORD} characters for the password.`);
-    setBusy(true);
-    try {
-      const added = await api.addUser({ userName: userName.trim(), password, canGenerate, canViewData, canManageUsers });
-      setUserName('');
-      setPassword('');
-      setCanGenerate(true);
-      setCanViewData(false);
-      setCanManageUsers(false);
-      onAdded(added.userName);
-    } catch (err) {
-      setError(errorText(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <form className="add-user" onSubmit={(e) => void submit(e)}>
-      <h3>Add a user</h3>
-      <FormError error={error} />
-      <div className="add-user-grid">
-        <div className="field">
-          <label htmlFor="newUserName">User name</label>
-          <div className="input-wrap">
-            <input id="newUserName" autoComplete="off" spellCheck={false} required value={userName} onChange={(e) => setUserName(e.target.value)} />
-          </div>
-        </div>
-        <div className="field">
-          <label htmlFor="newUserPassword">Password</label>
-          <PasswordInput id="newUserPassword" value={password} onChange={setPassword} autoComplete="new-password" />
-          <div className="fieldsmall">Tell the user this password; they can change it after signing in.</div>
-        </div>
-      </div>
-      <fieldset className="permissions">
-        <legend>Allowed to</legend>
-        <label className="check-row">
-          <input type="checkbox" checked={canGenerate} onChange={(e) => setCanGenerate(e.target.checked)} />
-          <span>
-            <strong>Generate snapshots</strong>
-            <small>Read the database and rewrite the files.</small>
-          </span>
-        </label>
-        <label className="check-row">
-          <input type="checkbox" checked={canViewData} onChange={(e) => setCanViewData(e.target.checked)} />
-          <span>
-            <strong>View sample data</strong>
-            <small>Preview and download the sanitized sample rows (*.data.json).</small>
-          </span>
-        </label>
-        <label className="check-row">
-          <input type="checkbox" checked={canManageUsers} onChange={(e) => setCanManageUsers(e.target.checked)} />
-          <span>
-            <strong>Manage users</strong>
-            <small>Add and remove users and set their passwords.</small>
-          </span>
-        </label>
-      </fieldset>
-      <div className="add-user-foot">
-        <span className="muted-text">Everyone who can sign in can see the metadata files.</span>
-        <button type="submit" className="btn primary small" disabled={busy}>
-          {busy ? 'Adding…' : 'Add user'}
-        </button>
-      </div>
-    </form>
   );
 }
 
@@ -1408,7 +1128,11 @@ function ConfigurationDialog({ config, online, onClose }: { config: BackendConfi
             />
           </ConfigSection>
           <ConfigSection title="Security">
-            <Detail label="User accounts" value={formatNumber(config.security.userCount)} />
+            <Detail label="Sign-in user" value={config.security.userName} mono />
+            <Detail
+              label="Password"
+              value={config.security.passwordConfigured ? 'Set' : <span className="warn-text">Not set (nobody can sign in)</span>}
+            />
             <Detail label="Sign-in lasts" value={`${config.security.sessionHours} h without activity`} />
           </ConfigSection>
           <div className="output-head config-output">

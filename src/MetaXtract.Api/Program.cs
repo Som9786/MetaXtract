@@ -33,7 +33,7 @@ builder.Services.AddSingleton<SensitiveColumnClassifier>();
 builder.Services.AddSingleton<ValueSanitizer>();
 builder.Services.AddSingleton<DocumentStore>();
 builder.Services.AddSingleton<DocumentationGenerator>();
-builder.Services.AddSingleton<UserStore>();
+builder.Services.AddSingleton<SignInService>();
 
 // ---- Security: sign-in page with a cookie session ----
 var security = builder.Configuration.GetSection(SecurityOptions.SectionName).Get<SecurityOptions>() ?? new SecurityOptions();
@@ -49,31 +49,21 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         // An API: answer 401/403 instead of redirecting to a login URL.
         o.Events.OnRedirectToLogin = ctx => { ctx.Response.StatusCode = StatusCodes.Status401Unauthorized; return Task.CompletedTask; };
         o.Events.OnRedirectToAccessDenied = ctx => { ctx.Response.StatusCode = StatusCodes.Status403Forbidden; return Task.CompletedTask; };
-        // Sessions end when the account is removed or its password changes; permissions follow the users file.
+        // Changing Security:UserName or Security:Password in appsettings.json ends every existing session.
         o.Events.OnValidatePrincipal = async ctx =>
         {
-            var user = ctx.HttpContext.RequestServices.GetRequiredService<UserStore>().Find(ctx.Principal?.Identity?.Name ?? "");
-            if (user is null || user.SecurityStamp != ctx.Principal!.FindFirst(AuthPolicies.SecurityStampClaim)?.Value)
+            var signIn = ctx.HttpContext.RequestServices.GetRequiredService<SignInService>();
+            if (!signIn.IsConfigured || ctx.Principal?.FindFirst(AuthPolicies.SecurityStampClaim)?.Value != signIn.Stamp)
             {
                 ctx.RejectPrincipal();
                 await ctx.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-                return;
-            }
-            var current = ctx.Principal.FindAll(ClaimTypes.Role).Select(c => c.Value).Order().ToList();
-            if (!current.SequenceEqual(user.Roles.Order()))
-            {
-                var identity = new ClaimsIdentity(ctx.Principal.Claims.Where(c => c.Type != ClaimTypes.Role), ctx.Principal.Identity!.AuthenticationType);
-                identity.AddClaims(user.Roles.Select(r => new Claim(ClaimTypes.Role, r)));
-                ctx.ReplacePrincipal(new ClaimsPrincipal(identity));
-                ctx.ShouldRenew = true;
             }
         };
     });
 builder.Services.AddAuthorizationBuilder()
     .AddPolicy(AuthPolicies.Generate, p => p.RequireAuthenticatedUser().RequireRole(AuthPolicies.GeneratorRole))
     .AddPolicy(AuthPolicies.ReadData, p => p.RequireAuthenticatedUser().RequireRole(AuthPolicies.DataReaderRole))
-    .AddPolicy(AuthPolicies.ReadMetadata, p => p.RequireAuthenticatedUser())
-    .AddPolicy(AuthPolicies.ManageUsers, p => p.RequireAuthenticatedUser().RequireRole(AuthPolicies.AdminRole));
+    .AddPolicy(AuthPolicies.ReadMetadata, p => p.RequireAuthenticatedUser());
 
 // ---- Web ----
 builder.Services.AddControllers()
@@ -99,8 +89,8 @@ builder.Services.AddSwaggerGen(c =>
 
 var app = builder.Build();
 
-if (!app.Services.GetRequiredService<UserStore>().HasUsers)
-    app.Logger.LogWarning("No accounts yet: open MetaXtract in the browser to create the first one");
+if (!app.Services.GetRequiredService<SignInService>().IsConfigured)
+    app.Logger.LogWarning("Security:Password is not set: nobody can sign in until it is set in appsettings.json");
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();

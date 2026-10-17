@@ -26,7 +26,6 @@ public sealed class DatabaseController(
     IOptions<DocumentationOptions> documentationOptions,
     IOptionsMonitor<SecurityOptions> securityOptions,
     IAuthorizationService authorization,
-    UserStore users,
     ILogger<DatabaseController> logger) : ControllerBase
 {
     /// <summary>Backend status: configured target, output folder, whether a run is in progress, last run summary.</summary>
@@ -99,7 +98,7 @@ public sealed class DatabaseController(
                 maskColumns = sanitization.MaskColumns.Count,
                 allowColumns = sanitization.AllowColumns.Count,
             },
-            security = new { userCount = users.List().Count, security.SessionHours },
+            security = new { security.UserName, passwordConfigured = !string.IsNullOrEmpty(security.Password), security.SessionHours },
             outputDirectory = store.DirectoryPath,
         });
     }
@@ -179,7 +178,7 @@ public sealed class DatabaseController(
     private async Task<bool> CanReadDataAsync() => (await authorization.AuthorizeAsync(User, AuthPolicies.ReadData)).Succeeded;
 
     private ObjectResult DataReaderRequired() => Problem(
-        "Your account is not allowed to view sample data. Ask someone who manages users to allow it.",
+        "Your account is not allowed to view sample data.",
         statusCode: StatusCodes.Status403Forbidden, title: "Data reader role required");
 
     /// <summary>Reads the database (read-only) and regenerates all JSON files.</summary>

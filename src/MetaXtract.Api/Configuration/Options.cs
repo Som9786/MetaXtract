@@ -99,11 +99,14 @@ public sealed class SecurityOptions
 {
     public const string SectionName = "Security";
 
+    /// <summary>The single sign-in account.</summary>
+    public string UserName { get; set; } = "admin";
+
     /// <summary>
-    /// Accounts file (user names, password hashes, permissions), written by the app. Relative paths are
-    /// resolved against the content root, so the package keeps it next to appsettings.json.
+    /// Password for <see cref="UserName"/>. Empty disables sign-in. Set it on each machine
+    /// (appsettings.json next to the exe, user-secrets or Security__Password); never commit a real one.
     /// </summary>
-    public string UsersFile { get; set; } = "users.json";
+    public string? Password { get; set; }
 
     /// <summary>Sign-in lifetime; each request within this window extends it.</summary>
     public int SessionHours { get; set; } = 8;

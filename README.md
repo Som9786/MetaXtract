@@ -38,9 +38,7 @@ browser. Server output goes to `backend.log` in the repository root. **`scripts\
   output folder, a Generate/Regenerate button with the last run's counts, errors and warnings, and the
   generated files with search, preview, download and **Download all** (zip). Light and dark themes;
   the choice is remembered in the browser.
-- **Sign-in:** the first visit asks you to create an account (it can do everything). Add colleagues
-  under your name → **Manage users** and choose what each may do: generate, view sample data, manage
-  users. See [Sign-in](#sign-in).
+- **Sign-in:** one account, user `admin` with the password from `Security:Password`. See [Sign-in](#sign-in).
 - UI development: run the backend, then `npm run dev` in `src/metaxtract-ui`
   (http://localhost:5178, `/api` is proxied to port 5277).
 
@@ -108,18 +106,19 @@ is `metaxtract.log`.
 How the package differs from the development setup:
 
 - It runs in the **Production** environment, so user-secrets are not used. Settings come from
-  `appsettings.json` or environment variables, accounts from `users.json` next to it.
+  `appsettings.json` (including the sign-in password) or environment variables.
 - Swagger (`/swagger`) is not available.
 - `Stop.bat` / `Stop.ps1` stop whatever listens on the port, so other copies are not affected.
 
 To update the target machine, run `scripts\Publish.bat` again and copy the new files over the old folder, **except
-`appsettings.json`**: keep your edited copy (back it up first), `users.json` (the accounts) and the
-`docs\db` folder.
+`appsettings.json`**: keep your edited copy (back it up first; it holds the
+password) and the `docs\db` folder.
 
 ## Run
 
 ```powershell
 cd src/MetaXtract.Api
+dotnet user-secrets set "Security:Password"        "<your sign-in password>"
 dotnet user-secrets set "Sanitization:MaskingKey" "<a long random key>"
 dotnet run --launch-profile http
 ```
@@ -139,27 +138,25 @@ Invoke-RestMethod http://localhost:5277/api/database/tables -WebSession $s
 
 ## Sign-in
 
-MetaXtract uses its own accounts with a sign-in page. There are no API keys.
+MetaXtract has one account for its sign-in page, set in `appsettings.json`. There are no API keys.
 
-- **First account:** while no account exists, the page asks for one. It gets every permission. This is
-  only possible once; afterwards new users are added from the page.
-- **Permissions** (chosen per user under **Manage users**):
+```json
+"Security": {
+  "UserName": "admin",
+  "Password": "<set on this machine>",
+  "SessionHours": 8
+}
+```
 
-  | Permission | Role | Allows |
-  |---|---|---|
-  | Generate snapshots | `MetaXtract.Generator` | `POST /api/database/generate` |
-  | View sample data | `MetaXtract.DataReader` | `*.data.json` (preview, download, zip, `/tables/{schema}/{table}/data`) |
-  | Manage users | `MetaXtract.Admin` | Add and remove users, set their passwords |
-
-  Every signed-in user can read the metadata (status details, files, configuration, schema JSON, Markdown).
-- **Storage:** `Security:UsersFile` (default `users.json` next to `appsettings.json`; in development
-  `src/MetaXtract.Api/users.json`, git-ignored). Passwords are hashed with ASP.NET Core Identity's
-  password hasher (PBKDF2 with a random salt); the file never contains a password.
-- **Session:** an HTTP-only, `SameSite=Strict` cookie that ends after `Security:SessionHours` (default 8)
-  without activity. Changing or resetting a password, or removing the user, ends that user's other sessions.
-- **Protection:** five wrong passwords lock that user name for 5 minutes. State-changing requests whose
-  `Origin` is another site are refused.
-- **Lost every account:** stop MetaXtract, delete `users.json` and start it again.
+- **Password:** empty in the repository, so nobody can sign in until it is set. Set it on each machine:
+  in the package's `appsettings.json`, or for development with `dotnet user-secrets set "Security:Password" "..."`
+  (or the environment variable `Security__Password`). It is plain text, so keep the file private and
+  never commit a real password.
+- **Permissions:** the account can generate, view sample data and read all metadata.
+- **Session:** an HTTP-only, `SameSite=Strict` cookie that ends after `SessionHours` without activity.
+  Changing `UserName` or `Password` (the file is re-read automatically) signs everyone out.
+- **Protection:** five wrong passwords lock sign-in for 5 minutes. State-changing requests whose `Origin`
+  is another site are refused.
 
 ## Endpoints
 
@@ -178,9 +175,7 @@ MetaXtract uses its own accounts with a sign-in page. There are no API keys.
 
 ¹ Open so start scripts can check that MetaXtract is running; without a session it only returns `{ "status": "online" }`.
 
-Sign-in endpoints: `GET /api/auth/session`, `POST /api/auth/setup` (first account only), `POST /api/auth/login`,
-`POST /api/auth/logout`, `POST /api/auth/password` (own password). User management (Manage users):
-`GET/POST /api/users`, `DELETE /api/users/{userName}`, `POST /api/users/{userName}/password`.
+Sign-in endpoints: `GET /api/auth/session`, `POST /api/auth/login` (`{ userName, password }`), `POST /api/auth/logout`.
 
 The GET endpoints only read the generated files and never connect to the database. File names are
 looked up in `database.json`, never built from the URL.
@@ -203,7 +198,8 @@ looked up in `database.json`, never built from the URL.
 | `Sanitization` | `MaskingKey` | random per process | **Secret.** HMAC key for mask tokens. Set it so tokens stay the same between runs. |
 | | `ExcludeColumns` / `MaskColumns` / `AllowColumns` | `[]` | Patterns such as `dbo.Users.Notes`, `*.Comment*`, or a bare column name |
 | | `ScrubFreeText` | `true` | Redacts emails, phone numbers, cards, national IDs, IPs, tokens and `password=` values found inside text |
-| `Security` | `UsersFile` | `users.json` | Accounts file, created by the app. Relative to the folder MetaXtract runs from. Back it up. |
+| `Security` | `UserName` | `admin` | The sign-in user name (not case-sensitive) |
+| | `Password` | empty | **Secret, plain text.** Empty = nobody can sign in. Set it on each machine; in development use user-secrets. |
 | | `SessionHours` | `8` | Sign-in ends after this many hours without activity |
 
 **Connection note:** if TCP/IP is disabled on the local SQL Server instance, each cold start waits about

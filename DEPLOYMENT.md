@@ -10,7 +10,14 @@ Open `appsettings.json` in a text editor:
 
 1. **Database:** set `Server=` in `Database:ConnectionStrings:SqlServer` to the SQL Server this machine
    should read from. `localhost` only works if SQL Server runs on this machine itself.
-2. **Masking key** (recommended, keeps mask tokens the same between runs). Set it as a user
+2. **Sign-in password:** under `"Security"`, set `"Password"`. The user name is `"UserName"`
+   (`admin` by default). While the password is empty, nobody can sign in. It is stored as plain text,
+   so keep this folder private.
+
+   ```json
+   "Security": { "UserName": "admin", "Password": "choose-a-strong-password", "SessionHours": 8 }
+   ```
+3. **Masking key** (recommended, keeps mask tokens the same between runs). Set it as a user
    environment variable instead of writing it in the file, then sign out and back in, or open a new
    window:
 
@@ -35,26 +42,20 @@ Generated files go to `docs\db` in this folder. The server log is `metaxtract.lo
 
 ## 3. Sign in
 
-- **First time:** the page asks you to create an account (user name and a password of at least 8
-  characters). This first account can do everything, including adding other users.
-- **More people:** select your name at the top right → **Manage users**. For each user choose what they
-  may do: generate snapshots, view sample data (the `*.data.json` files) and manage users. Everyone who
-  can sign in can see the metadata files.
-- **Forgotten password:** someone who manages users selects **Set password** next to that user.
-- **Five wrong passwords** in a row lock that user name for 5 minutes.
+Sign in with user `admin` and the password you set in `appsettings.json` (step 1). Five wrong
+passwords in a row lock sign-in for 5 minutes. To change the password, edit it in `appsettings.json`;
+everyone signed in is signed out automatically.
 
-Accounts are stored in `users.json` in this folder. Passwords are kept only as salted hashes, never as
-text. **Back up `users.json`**, and keep it (and `appsettings.json`) when you copy a new build over this
-folder. If every account is lost, stop MetaXtract, delete `users.json` and start again: the page asks
-for a new first account.
+When you copy a new build over this folder, keep your `appsettings.json`: it holds the password and the
+database settings.
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
 | "MetaXtract is not running" or start times out | Read `metaxtract.log`. |
-| "Wrong user name or password" | Check the user name and Caps Lock. Ask someone who manages users to set a new password. |
-| "Too many wrong passwords" | Wait 5 minutes, or have someone who manages users set a new password. |
-| "Your account cannot generate" | Someone who manages users must allow it (remove and re-add the user with the right permissions). |
+| "Wrong user name or password" | Check Caps Lock and `Security:UserName` / `Security:Password` in `appsettings.json`. |
+| "Too many wrong passwords" | Wait 5 minutes. |
+| "Set a password first" on the sign-in page | `Security:Password` is empty in `appsettings.json`. Set it and restart. |
 | Generate returns "Database extraction failed" | Check `Server=`, network access and your database permissions. Existing files are kept. |
 | First generation takes 10–15 seconds | SQL Server has TCP/IP disabled or is slow to reach; later runs are faster. |

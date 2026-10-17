@@ -78,7 +78,7 @@ export interface BackendConfiguration {
     maskColumns: number;
     allowColumns: number;
   };
-  security: { userCount: number; sessionHours: number };
+  security: { userName: string; passwordConfigured: boolean; sessionHours: number };
   outputDirectory: string;
 }
 
@@ -95,17 +95,11 @@ export interface Session {
   signedIn: boolean;
   userName: string | null;
   roles: string[];
-  setupRequired: boolean;
-}
-
-export interface UserInfo {
-  userName: string;
-  roles: string[];
-  createdUtc: string;
+  /** False while Security:Password is empty: nobody can sign in. */
+  configured: boolean;
 }
 
 export const ROLES = {
-  admin: 'MetaXtract.Admin',
   generator: 'MetaXtract.Generator',
   dataReader: 'MetaXtract.DataReader',
 } as const;
@@ -152,31 +146,20 @@ async function request<T>(path: string, init?: RequestInit, forbidden?: string):
 
 const post = (body?: unknown): RequestInit => ({ method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) });
 
-const DATA_READER_REQUIRED = 'Your account is not allowed to view sample data. Ask someone who manages users to allow it.';
+const DATA_READER_REQUIRED = 'Your account is not allowed to view sample data.';
 
 export const api = {
   // Session
   session: () => request<Session>('/api/auth/session'),
-  setup: (userName: string, password: string) => request<void>('/api/auth/setup', post({ userName, password })),
   login: (userName: string, password: string) => request<void>('/api/auth/login', post({ userName, password })),
   logout: () => request<void>('/api/auth/logout', post()),
-  changePassword: (currentPassword: string, newPassword: string) =>
-    request<void>('/api/auth/password', post({ currentPassword, newPassword })),
-
-  // Users (needs the admin role)
-  users: () => request<UserInfo[]>('/api/users'),
-  addUser: (user: { userName: string; password: string; canGenerate: boolean; canViewData: boolean; canManageUsers: boolean }) =>
-    request<UserInfo>('/api/users', post(user)),
-  removeUser: (userName: string) => request<void>(`/api/users/${encodeURIComponent(userName)}`, { method: 'DELETE' }),
-  resetPassword: (userName: string, newPassword: string) =>
-    request<void>(`/api/users/${encodeURIComponent(userName)}/password`, post({ newPassword })),
 
   // Database documentation
   status: () => request<BackendStatus>('/api/database/status'),
   files: () => request<{ outputDirectory: string; files: GeneratedFile[] }>('/api/database/files'),
   configuration: () => request<BackendConfiguration>('/api/database/configuration'),
   generate: () =>
-    request<GenerationResult>('/api/database/generate', post(), 'Your account is not allowed to generate snapshots. Ask someone who manages users.'),
+    request<GenerationResult>('/api/database/generate', post(), 'Your account is not allowed to generate snapshots.'),
   /** One generated file as a blob; sample-data files need the DataReader permission. */
   fileContent: async (path: string) =>
     (await send(`/api/database/files/content?path=${encodeURIComponent(path)}`, undefined, DATA_READER_REQUIRED)).blob(),
