@@ -117,10 +117,7 @@ async function copyText(text: string): Promise<boolean> {
 
 // ---- App ----
 
-type Section = 'overview' | 'generate' | 'files';
 type Dialog = { kind: 'guide' } | { kind: 'configuration' } | { kind: 'preview'; file: GeneratedFile } | null;
-
-const SECTION_LABEL: Record<Section, string> = { overview: 'Overview', generate: 'Generate snapshot', files: 'Generated files' };
 
 export function App() {
   const [status, setStatus] = useState<BackendStatus | null>(null);
@@ -132,8 +129,6 @@ export function App() {
   const [result, setResult] = useState<GenerationResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [theme, setTheme] = useState(initialTheme);
-  const [section, setSection] = useState<Section>('overview');
-  const [menuOpen, setMenuOpen] = useState(false);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
@@ -200,11 +195,8 @@ export function App() {
     }
   };
 
-  const navigate = (target: Section) => {
-    setSection(target);
-    setMenuOpen(false);
-    document.getElementById(target)?.scrollIntoView({ behavior: 'smooth', block: target === 'overview' ? 'start' : 'center' });
-  };
+  const scrollTo = (id: 'generate' | 'files' | 'source') =>
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
   const toggleTheme = () => {
     const next = theme === 'dark' ? 'light' : 'dark';
@@ -238,33 +230,19 @@ export function App() {
 
   return (
     <div className="app">
-      <aside className={`sidebar${menuOpen ? ' open' : ''}`} aria-label="Navigation">
-        <div className="brand">
-          <div className="mark">
-            <Icon name="db" />
+      <div className="workspace">
+        <header className="topbar">
+          <div className="topbar-left">
+            <div className="mark">
+              <Icon name="db" />
+            </div>
+            <div className="topbar-brand">
+              <div className="brand-name">MetaXtract</div>
+              <div className="brand-sub">Database metadata &amp; snapshot generator</div>
+            </div>
           </div>
-          <div>
-            <div className="brand-name">MetaXtract</div>
-            <div className="brand-sub">Extract. Understand. Document.</div>
-          </div>
-        </div>
-        <div className="navlabel">WORKSPACE</div>
-        <NavItem icon="grid" label="Overview" active={section === 'overview'} onClick={() => navigate('overview')} />
-        <NavItem icon="play" label="Generate snapshot" active={section === 'generate'} onClick={() => navigate('generate')} />
-        <NavItem
-          icon="folder"
-          label="Generated files"
-          active={section === 'files'}
-          onClick={() => navigate('files')}
-          count={files.length || undefined}
-        />
-        <div className="sideline" />
-        <div className="navlabel">PREFERENCES</div>
-        <NavItem icon="settings" label="Configuration" onClick={() => setDialog({ kind: 'configuration' })} />
-        <NavItem icon="help" label="Setup help" onClick={() => setDialog({ kind: 'guide' })} />
-        <div className="side-bottom">
-          <div className="theme-row">
-            <span>Appearance</span>
+          <div className="top-actions">
+            <StatusPill online={online} busy={busy} />
             <button
               type="button"
               className="icon-btn"
@@ -274,27 +252,14 @@ export function App() {
             >
               <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
             </button>
-          </div>
-        </div>
-      </aside>
-      {menuOpen && <div className="scrim" onClick={() => setMenuOpen(false)} />}
-
-      <div className="workspace">
-        <header className="topbar">
-          <button type="button" className="icon-btn mobile-nav" aria-label="Open navigation" onClick={() => setMenuOpen((o) => !o)}>
-            <Icon name="menu" />
-          </button>
-          <div className="crumb">
-            <span>Workspace</span>
-            <Icon name="chev" style={{ height: 14, width: 14, color: 'var(--muted)' }} />
-            <strong>{SECTION_LABEL[section]}</strong>
-          </div>
-          <div className="top-actions">
-            <StatusPill online={online} busy={busy} />
+            <button type="button" className="btn secondary small" onClick={() => setDialog({ kind: 'configuration' })}>
+              <Icon name="settings" />
+              Configuration
+            </button>
           </div>
         </header>
 
-        <main className="main" id="overview">
+        <main className="main">
           <div className="intro">
             <div>
               <p className="eyebrow">
@@ -302,6 +267,17 @@ export function App() {
               </p>
               <h1>Database snapshot workspace</h1>
               <p className="lead">Extract metadata and sanitized sample data into AI-ready files.</p>
+              <nav className="quick-links" aria-label="Jump to section">
+                <button type="button" className="btn ghost small" onClick={() => scrollTo('generate')}>
+                  Generate snapshot
+                </button>
+                <button type="button" className="btn ghost small" onClick={() => scrollTo('files')}>
+                  Generated files{files.length ? ` (${files.length})` : ''}
+                </button>
+                <button type="button" className="btn ghost small" onClick={() => scrollTo('source')}>
+                  Database connection
+                </button>
+              </nav>
             </div>
           </div>
 
@@ -364,28 +340,6 @@ export function App() {
 }
 
 // ---- Layout pieces ----
-
-function NavItem({
-  icon,
-  label,
-  active,
-  count,
-  onClick,
-}: {
-  icon: IconName;
-  label: string;
-  active?: boolean;
-  count?: number;
-  onClick: () => void;
-}) {
-  return (
-    <button type="button" className={`navitem${active ? ' active' : ''}`} aria-current={active ? 'true' : undefined} onClick={onClick}>
-      <Icon name={icon} />
-      {label}
-      {count !== undefined && <span className="number">{count}</span>}
-    </button>
-  );
-}
 
 function StatusPill({ online, busy }: { online: boolean | null; busy: boolean }) {
   const [cls, text] =
