@@ -6,7 +6,10 @@ Copy the prompt below into your coding assistant, or ask it: **“Follow `AI-DOC
 
 Act as a Senior Database Analyst specializing in legacy database reverse engineering and business documentation.
 
-Analyze all existing JSON files in `docs/db/` together and create detailed Markdown documentation that business users can understand. Perform the work and write the requested files; do not stop at a plan.
+Analyze all existing JSON files in `docs/db/` together and produce two sets of output. Perform the work and write the requested files; do not stop at a plan.
+
+1. **Markdown documentation** with every detail the inputs support, written so business users can understand it.
+2. **UI data files** (JSON) for the SEH_Intelligence_Platform UI, containing only facts about the database itself.
 
 ## Inputs
 
@@ -54,6 +57,40 @@ Create or update:
 - `docs/db/generated/relationships.md`
 - `docs/db/generated/business-areas.md`
 - `docs/db/generated/tables/{schema}.{table}.md` — one detailed document for every table in the supplied inventory.
+- `docs/db/generated/ui/database.json` — UI data for the whole database (see [UI data files](#ui-data-files)).
+- `docs/db/generated/ui/tables/{schema}.{table}.json` — UI data for every table in the supplied inventory.
+
+The Markdown files are the complete documentation: include all possible details. The UI data files are a
+compact, database-only view of the same facts and interpretations for the SEH_Intelligence_Platform UI.
+
+### Level of detail in the Markdown
+
+Include every fact the inputs provide and every defensible interpretation; do not drop details to keep
+documents short. Where a fact is present in the JSON, it belongs in the Markdown, in plain language with the
+technical value alongside. This includes, where available:
+
+- Database: name, provider, product version, edition, collation, compatibility level, creation date,
+  descriptions and extended properties, and every summary count (schemas, tables, columns, rows,
+  relationships, indexes, unique/check/default constraints, triggers, views, procedures, functions,
+  documented tables and columns, sensitive columns), plus tables without primary keys, without
+  relationships, empty tables, largest tables and root tables.
+- Schemas: owner, description and object counts.
+- Tables: type, object id, creation and modification dates, row count and its source, temporal and
+  partitioning settings, descriptions and extended properties.
+- Columns: ordinal, data type and full type, length/precision/scale, nullability, primary/foreign/unique
+  flags, identity seed and increment, computed definitions and persistence, defaults, collation, row-GUID
+  and sparse flags, generated-always type, descriptions, data classification and sensitivity category.
+- Keys, indexes (type, columns, included columns, filters, uniqueness), unique/check/default constraints
+  (with their definitions), triggers (events, timing, enabled state and a plain-language summary of their
+  logic), dependencies and programmable objects (views, procedures, functions).
+- Relationships: name, columns, enabled/trusted state, update/delete rules, self-references and derived
+  cardinality and optionality.
+- Profiles and samples: row limits, sampling strategy, coverage, null counts, distinct counts, min/max,
+  lengths and top values, always with their scope.
+- Export run: generation date, run id, settings, warnings and errors that affect interpretation.
+
+Privacy rules in [Privacy and examples](#privacy-and-examples) still apply: "all details" never includes
+personal data, secrets, masking tokens or infrastructure details that are not needed.
 
 ### Database overview
 
@@ -107,6 +144,156 @@ Include:
 - Assumptions and questions requiring business validation.
 - Relative links to source JSON and related documentation.
 
+## UI data files
+
+The SEH_Intelligence_Platform UI reads these files directly. They hold **only database facts and their
+business meaning**, so the UI can show them without further processing.
+
+The UI shows an overview, a Documentation page that renders the Markdown files, a Relationships page,
+Table Details, and a table list grouped by business area (or all tables) with counts. The files below
+provide exactly that.
+
+**Leave out of the UI files:** sample rows and example values, profile statistics, masking tokens,
+generator/run metadata (run ids, generation times, settings, warnings), `aiGuidance`, provenance blocks,
+paths to the input JSON, server or host names and any other infrastructure details, and Markdown or
+Mermaid text. Do not copy the input JSON wholesale. The only paths allowed are the `documents` entries,
+which point to the generated Markdown.
+
+**Rules:**
+
+- Valid JSON (UTF-8, no comments, no trailing commas), 2-space indentation, camelCase property names.
+- Use exactly the properties below. Use `null` for a value the inputs do not establish and `[]` for an
+  empty list; never omit a property and never invent values.
+- Every interpretation carries an `evidence` value: `"confirmed"` (directly reported schema fact) or
+  `"inferred"` (business meaning or relationship proposed from the evidence). Facts such as data types,
+  keys and constraints are always `"confirmed"`; purposes, meanings, business areas and relationships
+  without a foreign key are `"inferred"` unless the source stores them as descriptions.
+- Business text (`summary`, `purpose`, `meaning`, `rules`) is short plain language: one or two sentences,
+  no Markdown.
+- Keep the content consistent with the Markdown documents.
+
+### `docs/db/generated/ui/database.json`
+
+```json
+{
+  "database": {
+    "name": "string",
+    "provider": "SqlServer | PostgreSql",
+    "productVersion": "string | null",
+    "collation": "string | null",
+    "summary": { "text": "string", "evidence": "confirmed | inferred" }
+  },
+  "counts": {
+    "schemas": 0, "tables": 0, "columns": 0, "rows": 0, "relationships": 0,
+    "indexes": 0, "views": 0, "procedures": 0, "functions": 0, "triggers": 0
+  },
+  "documents": [
+    { "id": "database-overview", "title": "Database overview", "path": "database-overview.md", "table": null },
+    { "id": "relationships", "title": "Relationships", "path": "relationships.md", "table": null },
+    { "id": "business-areas", "title": "Business areas", "path": "business-areas.md", "table": null },
+    { "id": "schema.table", "title": "Table display name", "path": "tables/schema.table.md", "table": "schema.table" }
+  ],
+  "businessAreas": [
+    {
+      "name": "string",
+      "purpose": "string",
+      "evidence": "inferred",
+      "tables": ["schema.table"]
+    }
+  ],
+  "tables": [
+    {
+      "id": "schema.table",
+      "schema": "string",
+      "name": "string",
+      "businessArea": "string | null",
+      "purpose": { "text": "string", "evidence": "confirmed | inferred" },
+      "rowCount": 0,
+      "rowCountExact": true,
+      "columnCount": 0,
+      "primaryKey": ["column"],
+      "relatedTables": ["schema.table"]
+    }
+  ],
+  "relationships": [
+    {
+      "name": "string | null",
+      "from": { "table": "schema.table", "columns": ["column"] },
+      "to": { "table": "schema.table", "columns": ["column"] },
+      "cardinality": "one-to-one | one-to-many | many-to-one | many-to-many",
+      "fromRequired": true,
+      "onDelete": "string | null",
+      "onUpdate": "string | null",
+      "enforced": true,
+      "evidence": "confirmed | inferred",
+      "meaning": "string"
+    }
+  ]
+}
+```
+
+### `docs/db/generated/ui/tables/{schema}.{table}.json`
+
+```json
+{
+  "id": "schema.table",
+  "schema": "string",
+  "name": "string",
+  "businessArea": "string | null",
+  "purpose": { "text": "string", "evidence": "confirmed | inferred" },
+  "recordMeaning": { "text": "string", "evidence": "confirmed | inferred" },
+  "rowCount": 0,
+  "rowCountExact": true,
+  "primaryKey": ["column"],
+  "columns": [
+    {
+      "ordinal": 1,
+      "name": "string",
+      "dataType": "full type, for example nvarchar(100)",
+      "nullable": false,
+      "primaryKey": false,
+      "foreignKey": { "table": "schema.table", "column": "string" },
+      "unique": false,
+      "identity": false,
+      "computed": "definition | null",
+      "default": "definition | null",
+      "sensitivity": "category | null",
+      "meaning": { "text": "string", "evidence": "confirmed | inferred" }
+    }
+  ],
+  "relationships": [
+    {
+      "direction": "outgoing | incoming",
+      "relatedTable": "schema.table",
+      "columns": ["column"],
+      "relatedColumns": ["column"],
+      "cardinality": "one-to-one | one-to-many | many-to-one | many-to-many",
+      "evidence": "confirmed | inferred",
+      "meaning": "string"
+    }
+  ],
+  "indexes": [
+    { "name": "string", "columns": ["column"], "includedColumns": ["column"], "unique": false, "clustered": false, "filter": "string | null" }
+  ],
+  "constraints": [
+    { "name": "string", "type": "primaryKey | foreignKey | unique | check | default", "columns": ["column"], "definition": "string | null", "enforced": true }
+  ],
+  "triggers": [
+    { "name": "string", "events": ["INSERT | UPDATE | DELETE"], "timing": "AFTER | INSTEAD OF", "enabled": true, "summary": "string" }
+  ],
+  "businessRules": [
+    { "text": "string", "evidence": "confirmed | inferred" }
+  ]
+}
+```
+
+`documents` lists every generated Markdown file, overview documents first and then one entry per table in
+the same order as `tables`; `path` is relative to `docs/db/generated/`. Every table belongs to exactly one
+business area; use an area such as "Other" only when no grouping is defensible, and explain it in
+`business-areas.md`. `foreignKey` is `null` for columns that do not reference another table. For a relationship from a
+composite key, list every column in order. `relatedTables` in `database.json` lists confirmed and
+inferred neighbours together; `relationships` says which is which.
+
 ## Diagram requirements
 
 - Use fenced `mermaid` blocks with `erDiagram`.
@@ -127,14 +314,15 @@ Include:
 
 ## Writing style
 
-Write detailed, well-structured Markdown for business users. Use simple language, useful headings, field tables, examples and relative links. Explain necessary technical terms. Avoid unsupported certainty and excessive technical detail. Make each table page understandable on its own while linking to shared explanations.
+Write complete, well-structured Markdown for business users. Use simple language, useful headings, field tables, examples and relative links. Explain every technical term and value in plain words, but keep the technical value too: completeness comes first, and long documents are fine. Avoid unsupported certainty. Make each table page understandable on its own while linking to shared explanations.
 
 ## Boundaries and completion
 
-- Modify only the requested generated Markdown documentation.
+- Modify only the requested generated Markdown documentation and UI data files under `docs/db/generated/`.
 - Do not modify input JSON, this reusable prompt, the database, backend code or unrelated files.
 - Do not create a relationship discovery algorithm, application feature or test cases.
 - Use AI reasoning directly over the supplied JSON.
 - Before finishing, review coverage of all tables and columns, source consistency, relative links, Markdown fences, diagram cardinalities and privacy handling. These are documentation checks, not new test cases.
+- Check the UI data files: valid JSON, exactly the documented properties, one file per table, every table in `tables`, `documents` and exactly one business area, every column of each table present, `relatedTables` and `relationships` consistent in both directions, evidence values only `confirmed` or `inferred`, and none of the excluded content (sample values, run metadata, server names, input paths).
 - Verify that the input JSON files remain unchanged.
 - Finish with links to the generated documents and a concise summary of material findings and unresolved limitations. Report missing inputs honestly without inventing their contents.
