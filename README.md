@@ -46,12 +46,24 @@ The target machine does not need the source code, the .NET SDK or Node.js.
 Double-click **`Publish.bat`**, or run `.\Publish.ps1`. It:
 
 1. builds the UI into `src/MetaXtract.Api/wwwroot`;
-2. publishes the backend in **Release**, self-contained for `win-x64` (the .NET runtime is included);
+2. publishes the backend in **Release** as a single self-contained `MetaXtract.Api.exe` for `win-x64`
+   (the .NET runtime and all DLLs are inside it);
 3. adds the run-only `Start`/`Stop` scripts, `appsettings.Production.json` and `README-VDI.md` from
    `deploy/`, plus an empty `docs\db` folder;
 4. zips everything.
 
-Output: `publish\MetaXtract\` (about 115 MB) and `publish\MetaXtract.zip` (about 50 MB).
+Output: `publish\MetaXtract\` (about 106 MB) and `publish\MetaXtract.zip` (about 45 MB):
+
+```text
+MetaXtract.Api.exe            the app
+appsettings.json              defaults (do not edit)
+appsettings.Production.json   settings for this machine (edit this one)
+Start.bat / Start.ps1         start and open the browser
+Stop.bat  / Stop.ps1          stop
+README-VDI.md                 setup steps
+wwwroot\                      UI files
+docs\db\                      generated files
+```
 
 | Option | Effect |
 |---|---|

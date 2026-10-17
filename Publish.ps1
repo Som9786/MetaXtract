@@ -53,10 +53,17 @@ finally { Pop-Location }
 if (Test-Path $output) { Remove-Item $output -Recurse -Force }
 $selfContained = if ($FrameworkDependent) { 'false' } else { 'true' }
 Invoke-Step "Publish backend (Release, $Runtime, self-contained=$selfContained)" {
+    # Single-file exe (runtime and DLLs bundled) and English-only resources keep the folder short.
     dotnet publish $api -c Release -r $Runtime --self-contained $selfContained -o $output -nologo `
-        -p:DebugType=None -p:DebugSymbols=false
+        -p:DebugType=None -p:DebugSymbols=false `
+        -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:SatelliteResourceLanguages=en
 }
-Remove-Item (Join-Path $output 'appsettings.Development.json') -ErrorAction SilentlyContinue
+# Not used when run from the package: dev settings, IIS config, Swagger XML (Development only),
+# MapStaticAssets manifest (the UI is served with UseStaticFiles).
+foreach ($unused in 'appsettings.Development.json', 'web.config', 'MetaXtract.Api.xml',
+                    'MetaXtract.Api.staticwebassets.endpoints.json') {
+    Remove-Item (Join-Path $output $unused) -ErrorAction SilentlyContinue
+}
 
 # 3. Run-only scripts, settings template and instructions
 Write-Host '==> Add scripts and settings' -ForegroundColor Cyan
