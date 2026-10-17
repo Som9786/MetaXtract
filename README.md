@@ -12,11 +12,12 @@ src/MetaXtract.Api/          Web API (also serves the UI from wwwroot/)
 src/metaxtract-ui/           MetaXtract UI (React + Vite)
 tests/MetaXtract.Api.Tests/  xUnit tests (sanitizer, classifier, read-only guard, catalog queries)
 docs/db/                     Generated output
+docs/README-VDI.md           Setup steps for the VDI; Publish copies it into the package
 scripts/                     All scripts:
   Start / Stop (.bat, .ps1)    launch / stop MetaXtract from source (development)
   Publish (.bat, .ps1)         build a ready-to-run package for another machine (e.g. a VDI)
-  Deploy-*                     package-only files; Publish copies them without the prefix
-                               (Deploy-Start.bat -> Start.bat, Deploy-README-VDI.md -> README-VDI.md)
+  Deploy-Start / Deploy-Stop   package-only scripts; Publish copies them without the prefix
+                               (Deploy-Start.bat -> Start.bat)
 ```
 
 ## MetaXtract UI
@@ -49,8 +50,8 @@ Double-click **`scripts\Publish.bat`**, or run `.\scripts\Publish.ps1`. It:
 1. builds the UI into `src/MetaXtract.Api/wwwroot`;
 2. publishes the backend in **Release** as a single self-contained `MetaXtract.Api.exe` for `win-x64`
    (the .NET runtime and all DLLs are inside it);
-3. adds the package `Start`/`Stop` scripts and `README-VDI.md` (the `scripts\Deploy-*` files,
-   renamed without the prefix), plus an empty `docs\db` folder;
+3. adds the package `Start`/`Stop` scripts (the `scripts\Deploy-*` files, renamed without the
+   prefix), `docs\README-VDI.md` and an empty `docs\db` folder;
 4. zips everything.
 
 Output: `publish\MetaXtract\` (about 106 MB) and `publish\MetaXtract.zip` (about 45 MB):
