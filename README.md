@@ -8,11 +8,12 @@ Markdown documentation and Mermaid ER diagrams without reconnecting to the datab
 
 ```
 MetaXtract.sln
+README.md                    This file (development)
+DEPLOYMENT.md                Setup steps for the target machine; Publish copies it into the package as README.md
 src/MetaXtract.Api/          Web API (also serves the UI from wwwroot/)
 src/metaxtract-ui/           MetaXtract UI (React + Vite)
 tests/MetaXtract.Api.Tests/  xUnit tests (sanitizer, classifier, read-only guard, catalog queries)
 docs/db/                     Generated output
-docs/README-Deploy.md        Setup steps for the target machine; Publish copies it into the package as README.md
 scripts/                     All scripts:
   Start / Stop (.bat, .ps1)    launch / stop MetaXtract from source (development)
   Publish (.bat, .ps1)         build a ready-to-run package for another machine (e.g. a VDI)
@@ -41,7 +42,8 @@ browser. Server output goes to `backend.log` in the repository root. **`scripts\
 
 ## Deploy to another Windows machine (VDI, server, ...)
 
-The target machine does not need the source code, the .NET SDK or Node.js.
+The target machine does not need the source code, the .NET SDK or Node.js. The steps for the target
+machine itself are in [DEPLOYMENT.md](DEPLOYMENT.md), which also ships in the package as `README.md`.
 
 ### 1. Build the package (on your development machine)
 
@@ -51,7 +53,7 @@ Double-click **`scripts\Publish.bat`**, or run `.\scripts\Publish.ps1`. It:
 2. publishes the backend in **Release** as a single self-contained `MetaXtract.Api.exe` for `win-x64`
    (the .NET runtime and all DLLs are inside it);
 3. adds the package `Start`/`Stop` scripts (the `scripts\Deploy-*` files, renamed without the
-   prefix), `docs\README-Deploy.md` (as `README.md`) and an empty `docs\db` folder;
+   prefix), `DEPLOYMENT.md` (as `README.md`) and an empty `docs\db` folder;
 4. zips everything.
 
 Output: `publish\MetaXtract\` (about 106 MB) and `publish\MetaXtract.zip` (about 45 MB):

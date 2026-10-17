@@ -4,7 +4,7 @@
 .DESCRIPTION
     Builds the UI, publishes the backend in Release (self-contained by default, so the target needs
     no .NET install), adds the scripts\Deploy-* files without the prefix (Deploy-Start.bat becomes
-    Start.bat) and docs\README-Deploy.md as README.md, and zips the result.
+    Start.bat) and DEPLOYMENT.md as README.md, and zips the result.
 
     Output: publish\MetaXtract\ and publish\MetaXtract.zip (in the repository root)
 .EXAMPLE
@@ -70,7 +70,7 @@ Write-Host '==> Add Start/Stop scripts and README.md' -ForegroundColor Cyan
 Get-ChildItem $PSScriptRoot -Filter 'Deploy-*' -File | ForEach-Object {
     Copy-Item $_.FullName (Join-Path $output ($_.Name -replace '^Deploy-', '')) -Force
 }
-Copy-Item (Join-Path $root 'docs\README-Deploy.md') (Join-Path $output 'README.md') -Force
+Copy-Item (Join-Path $root 'DEPLOYMENT.md') (Join-Path $output 'README.md') -Force
 $docs = Join-Path $output 'docs\db'
 New-Item -ItemType Directory -Path $docs -Force | Out-Null
 if ($IncludeDocs) {
