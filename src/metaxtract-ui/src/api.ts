@@ -97,6 +97,8 @@ export interface Session {
   roles: string[];
   /** False while Security:Password is empty: nobody can sign in. */
   configured: boolean;
+  /** Security:PasswordHint, shown on the sign-in page; null when not set. */
+  passwordHint?: string | null;
 }
 
 export const ROLES = {

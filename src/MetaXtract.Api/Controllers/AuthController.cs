@@ -27,6 +27,7 @@ public sealed class AuthController(SignInService signIn) : ControllerBase
             userName = signedIn ? User.Identity!.Name : null,
             roles = signedIn ? User.FindAll(ClaimTypes.Role).Select(c => c.Value).ToArray() : [],
             configured = signIn.IsConfigured,
+            passwordHint = signIn.PasswordHint,
         });
     }
 

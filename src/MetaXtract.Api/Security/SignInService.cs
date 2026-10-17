@@ -27,6 +27,9 @@ public sealed class SignInService(IOptionsMonitor<SecurityOptions> options, ILog
 
     public string UserName => options.CurrentValue.UserName;
 
+    public string? PasswordHint =>
+        string.IsNullOrWhiteSpace(options.CurrentValue.PasswordHint) ? null : options.CurrentValue.PasswordHint;
+
     /// <summary>Changes whenever the configured user name or password changes, which ends existing sessions.</summary>
     public string Stamp
     {

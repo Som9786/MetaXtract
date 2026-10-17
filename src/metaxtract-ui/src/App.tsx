@@ -209,7 +209,7 @@ export function App() {
   if (!session.signedIn)
     return (
       <AuthLayout theme={theme} onToggleTheme={toggleTheme}>
-        <SignInForm configured={session.configured} onDone={() => void loadSession()} />
+        <SignInForm configured={session.configured} hint={session.passwordHint ?? null} onDone={() => void loadSession()} />
       </AuthLayout>
     );
 
@@ -271,7 +271,7 @@ function FormError({ error }: { error: string | null }) {
   ) : null;
 }
 
-function SignInForm({ configured, onDone }: { configured: boolean; onDone: () => void }) {
+function SignInForm({ configured, hint, onDone }: { configured: boolean; hint: string | null; onDone: () => void }) {
   const [userName, setUserName] = useState('admin');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -338,6 +338,11 @@ function SignInForm({ configured, onDone }: { configured: boolean; onDone: () =>
       <div className="field">
         <label htmlFor="password">Password</label>
         <PasswordInput id="password" value={password} onChange={setPassword} autoComplete="current-password" autoFocus />
+        {hint && (
+          <p className="field-hint">
+            Hint: <code>{hint}</code>
+          </p>
+        )}
       </div>
       <button type="submit" className="btn primary auth-submit" disabled={busy}>
         {busy ? 'Please wait…' : 'Sign in'}

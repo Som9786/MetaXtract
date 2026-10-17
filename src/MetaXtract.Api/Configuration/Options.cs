@@ -108,6 +108,12 @@ public sealed class SecurityOptions
     /// </summary>
     public string? Password { get; set; }
 
+    /// <summary>
+    /// Optional text shown on the sign-in page to anyone who opens it, before sign-in. Empty = no hint.
+    /// Whatever is set here is public to everyone who can reach the page.
+    /// </summary>
+    public string? PasswordHint { get; set; }
+
     /// <summary>Sign-in lifetime; each request within this window extends it.</summary>
     public int SessionHours { get; set; } = 8;
 }
