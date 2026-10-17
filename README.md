@@ -10,6 +10,7 @@ Markdown documentation and Mermaid ER diagrams without reconnecting to the datab
 MetaXtract.sln
 README.md                    This file (development)
 DEPLOYMENT.md                Setup steps for the target machine; Publish copies it into the package as README.md
+AI-DOCUMENTATION-PROMPT.md   Prompt for an AI assistant to write business documentation from docs/db/*.json
 src/MetaXtract.Api/          Web API (also serves the UI from wwwroot/)
 src/metaxtract-ui/           MetaXtract UI (React + Vite)
 tests/MetaXtract.Api.Tests/  xUnit tests (sanitizer, classifier, read-only guard, catalog queries)

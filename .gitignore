@@ -58,7 +58,6 @@ desktop.ini
 # ---------------------------------------------------------------------------
 # Generated database documentation is client-specific (schemas, masked sample
 # rows, server name, AI-written Markdown): generate it per client, never commit.
-# The reusable AI documentation prompt is kept.
+# The reusable AI prompt is AI-DOCUMENTATION-PROMPT.md in the repository root.
 # ---------------------------------------------------------------------------
 docs/db/*
-!docs/db/documentation-prompt.md
