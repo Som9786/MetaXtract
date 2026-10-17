@@ -36,7 +36,6 @@ publish/
 # (API keys and the masking key belong in user-secrets or environment variables)
 # ---------------------------------------------------------------------------
 appsettings.*.local.json
-src/MetaXtract.Api/appsettings.Production.json
 secrets.json
 .env
 .env.*

@@ -3,7 +3,7 @@
     Builds a ready-to-run MetaXtract package for another machine (for example a VDI).
 .DESCRIPTION
     Builds the UI, publishes the backend in Release (self-contained by default, so the target needs
-    no .NET install), adds the run-only scripts and settings template from .\deploy and zips the result.
+    no .NET install), adds the run-only scripts from .\deploy and zips the result.
 
     Output: publish\MetaXtract\ and publish\MetaXtract.zip
 .EXAMPLE

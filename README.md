@@ -15,7 +15,7 @@ docs/db/                     Generated output
 Start.bat / Stop.bat         Launch / stop MetaXtract (batch)
 Start.ps1 / Stop.ps1         Launch / stop MetaXtract (PowerShell, same behaviour)
 Publish.bat / Publish.ps1    Build a ready-to-run package for another machine (e.g. a VDI)
-deploy/                      Scripts, settings template and instructions copied into that package
+deploy/                      Start/Stop scripts and README-VDI.md copied into that package
 ```
 
 ## MetaXtract UI
@@ -48,8 +48,8 @@ Double-click **`Publish.bat`**, or run `.\Publish.ps1`. It:
 1. builds the UI into `src/MetaXtract.Api/wwwroot`;
 2. publishes the backend in **Release** as a single self-contained `MetaXtract.Api.exe` for `win-x64`
    (the .NET runtime and all DLLs are inside it);
-3. adds the run-only `Start`/`Stop` scripts, `appsettings.Production.json` and `README-VDI.md` from
-   `deploy/`, plus an empty `docs\db` folder;
+3. adds the run-only `Start`/`Stop` scripts and `README-VDI.md` from `deploy/`, plus an empty
+   `docs\db` folder (`appsettings.Production.json` comes from `src/MetaXtract.Api`);
 4. zips everything.
 
 Output: `publish\MetaXtract\` (about 106 MB) and `publish\MetaXtract.zip` (about 45 MB):
