@@ -33,9 +33,10 @@ publish/
 
 # ---------------------------------------------------------------------------
 # Secrets and machine-specific settings
-# (API keys and the masking key belong in user-secrets or environment variables)
+# (the masking key belongs in user-secrets or environment variables; users.json holds password hashes)
 # ---------------------------------------------------------------------------
 appsettings.*.local.json
+users.json
 # Not used by the project, but ASP.NET Core loads it if present: keep machine overrides out of git.
 appsettings.Production.json
 secrets.json

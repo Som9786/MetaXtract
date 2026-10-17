@@ -99,21 +99,12 @@ public sealed class SecurityOptions
 {
     public const string SectionName = "Security";
 
-    /// <summary>When true, metadata endpoints (overview, tables, table schema) also require an API key.</summary>
-    public bool RequireAuthForMetadata { get; set; }
+    /// <summary>
+    /// Accounts file (user names, password hashes, permissions), written by the app. Relative paths are
+    /// resolved against the content root, so the package keeps it next to appsettings.json.
+    /// </summary>
+    public string UsersFile { get; set; } = "users.json";
 
-    public List<ApiKeyEntry> ApiKeys { get; set; } = [];
-}
-
-public sealed class ApiKeyEntry
-{
-    public string Name { get; set; } = "";
-
-    /// <summary>Plain key (only from user-secrets / environment variables).</summary>
-    public string? Key { get; set; }
-
-    /// <summary>Hex SHA-256 of the key; preferred over <see cref="Key"/>.</summary>
-    public string? KeySha256 { get; set; }
-
-    public List<string> Roles { get; set; } = [];
+    /// <summary>Sign-in lifetime; each request within this window extends it.</summary>
+    public int SessionHours { get; set; } = 8;
 }

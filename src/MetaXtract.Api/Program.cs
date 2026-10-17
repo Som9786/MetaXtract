@@ -1,6 +1,8 @@
 using System.Reflection;
 using System.Text.Json.Serialization;
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.OpenApi.Models;
 using MetaXtract.Api.Configuration;
 using MetaXtract.Api.Database;
@@ -31,21 +33,47 @@ builder.Services.AddSingleton<SensitiveColumnClassifier>();
 builder.Services.AddSingleton<ValueSanitizer>();
 builder.Services.AddSingleton<DocumentStore>();
 builder.Services.AddSingleton<DocumentationGenerator>();
+builder.Services.AddSingleton<UserStore>();
 
-// ---- Security ----
+// ---- Security: sign-in page with a cookie session ----
 var security = builder.Configuration.GetSection(SecurityOptions.SectionName).Get<SecurityOptions>() ?? new SecurityOptions();
-builder.Services.AddAuthentication(AuthPolicies.Scheme)
-    .AddScheme<AuthenticationSchemeOptions, ApiKeyAuthenticationHandler>(AuthPolicies.Scheme, null);
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(o =>
+    {
+        o.Cookie.Name = "MetaXtract.Session";
+        o.Cookie.HttpOnly = true;
+        o.Cookie.SameSite = SameSiteMode.Strict;
+        o.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+        o.ExpireTimeSpan = TimeSpan.FromHours(Math.Max(1, security.SessionHours));
+        o.SlidingExpiration = true;
+        // An API: answer 401/403 instead of redirecting to a login URL.
+        o.Events.OnRedirectToLogin = ctx => { ctx.Response.StatusCode = StatusCodes.Status401Unauthorized; return Task.CompletedTask; };
+        o.Events.OnRedirectToAccessDenied = ctx => { ctx.Response.StatusCode = StatusCodes.Status403Forbidden; return Task.CompletedTask; };
+        // Sessions end when the account is removed or its password changes; permissions follow the users file.
+        o.Events.OnValidatePrincipal = async ctx =>
+        {
+            var user = ctx.HttpContext.RequestServices.GetRequiredService<UserStore>().Find(ctx.Principal?.Identity?.Name ?? "");
+            if (user is null || user.SecurityStamp != ctx.Principal!.FindFirst(AuthPolicies.SecurityStampClaim)?.Value)
+            {
+                ctx.RejectPrincipal();
+                await ctx.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                return;
+            }
+            var current = ctx.Principal.FindAll(ClaimTypes.Role).Select(c => c.Value).Order().ToList();
+            if (!current.SequenceEqual(user.Roles.Order()))
+            {
+                var identity = new ClaimsIdentity(ctx.Principal.Claims.Where(c => c.Type != ClaimTypes.Role), ctx.Principal.Identity!.AuthenticationType);
+                identity.AddClaims(user.Roles.Select(r => new Claim(ClaimTypes.Role, r)));
+                ctx.ReplacePrincipal(new ClaimsPrincipal(identity));
+                ctx.ShouldRenew = true;
+            }
+        };
+    });
 builder.Services.AddAuthorizationBuilder()
     .AddPolicy(AuthPolicies.Generate, p => p.RequireAuthenticatedUser().RequireRole(AuthPolicies.GeneratorRole))
     .AddPolicy(AuthPolicies.ReadData, p => p.RequireAuthenticatedUser().RequireRole(AuthPolicies.DataReaderRole))
-    .AddPolicy(AuthPolicies.ReadMetadata, p =>
-    {
-        if (security.RequireAuthForMetadata)
-            p.RequireAuthenticatedUser();
-        else
-            p.RequireAssertion(_ => true);
-    });
+    .AddPolicy(AuthPolicies.ReadMetadata, p => p.RequireAuthenticatedUser())
+    .AddPolicy(AuthPolicies.ManageUsers, p => p.RequireAuthenticatedUser().RequireRole(AuthPolicies.AdminRole));
 
 // ---- Web ----
 builder.Services.AddControllers()
@@ -67,24 +95,12 @@ builder.Services.AddSwaggerGen(c =>
     var xml = Path.Combine(AppContext.BaseDirectory, $"{Assembly.GetExecutingAssembly().GetName().Name}.xml");
     if (File.Exists(xml))
         c.IncludeXmlComments(xml);
-
-    c.AddSecurityDefinition(AuthPolicies.Scheme, new OpenApiSecurityScheme
-    {
-        Type = SecuritySchemeType.ApiKey,
-        In = ParameterLocation.Header,
-        Name = AuthPolicies.HeaderName,
-        Description = "API key configured in Security:ApiKeys (user-secrets / environment variables).",
-    });
-    c.AddSecurityRequirement(new OpenApiSecurityRequirement
-    {
-        [new OpenApiSecurityScheme { Reference = new OpenApiReference { Type = ReferenceType.SecurityScheme, Id = AuthPolicies.Scheme } }] = []
-    });
 });
 
 var app = builder.Build();
 
-if (security.ApiKeys.Count == 0)
-    app.Logger.LogWarning("No API keys configured (Security:ApiKeys); generation and sample-data endpoints will reject all requests");
+if (!app.Services.GetRequiredService<UserStore>().HasUsers)
+    app.Logger.LogWarning("No accounts yet: open MetaXtract in the browser to create the first one");
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();
@@ -104,6 +120,21 @@ app.UseHttpsRedirection();
 // MetaXtract UI: the React build output (src/metaxtract-ui -> wwwroot) is served by this same process.
 app.UseDefaultFiles();
 app.UseStaticFiles();
+
+// Cross-site request protection on top of the SameSite=Strict cookie: browsers always send Origin on
+// POST/PUT/DELETE, so a state-changing request from another site is refused.
+app.Use(async (context, next) =>
+{
+    var method = context.Request.Method;
+    if (!HttpMethods.IsGet(method) && !HttpMethods.IsHead(method) && !HttpMethods.IsOptions(method)
+        && context.Request.Headers.Origin is { Count: > 0 } origin
+        && !string.Equals(origin.ToString(), $"{context.Request.Scheme}://{context.Request.Host}", StringComparison.OrdinalIgnoreCase))
+    {
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return;
+    }
+    await next();
+});
 
 app.UseAuthentication();
 app.UseAuthorization();

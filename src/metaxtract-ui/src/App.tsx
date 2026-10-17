@@ -1,46 +1,63 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   api,
   ApiError,
+  ROLES,
+  setSignedOutHandler,
   type BackendConfiguration,
   type BackendStatus,
   type GeneratedFile,
   type GenerationResult,
   type GenerationSummary,
+  type Session,
+  type UserInfo,
 } from './api';
 import { Icon, type IconName } from './icons';
 
-const KEY_STORAGE = 'metaxtract.apiKey';
 const THEME_STORAGE = 'metaxtract.theme';
 const POLL_MS = 5000;
 const PREVIEW_LIMIT = 200_000;
+const MIN_PASSWORD = 8;
 
 // ---- Browser storage (best effort: private windows or blocked storage just skip it) ----
 
-function readStorage(storage: () => Storage, key: string): string {
+function readStorage(key: string): string {
   try {
-    return storage().getItem(key) ?? '';
+    return localStorage.getItem(key) ?? '';
   } catch {
     return '';
   }
 }
 
-function writeStorage(storage: () => Storage, key: string, value: string) {
+function writeStorage(key: string, value: string) {
   try {
-    if (value) storage().setItem(key, value);
-    else storage().removeItem(key);
+    localStorage.setItem(key, value);
   } catch {
     /* storage unavailable: value lives in memory only */
   }
 }
 
-const session = () => sessionStorage;
-const local = () => localStorage;
+type Theme = 'light' | 'dark';
 
-function initialTheme(): 'light' | 'dark' {
-  const saved = readStorage(local, THEME_STORAGE);
+function initialTheme(): Theme {
+  const saved = readStorage(THEME_STORAGE);
   if (saved === 'light' || saved === 'dark') return saved;
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+function useTheme(): [Theme, () => void] {
+  const [theme, setTheme] = useState(initialTheme);
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    document.documentElement.style.colorScheme = theme;
+  }, [theme]);
+  const toggle = () =>
+    setTheme((t) => {
+      const next = t === 'dark' ? 'light' : 'dark';
+      writeStorage(THEME_STORAGE, next);
+      return next;
+    });
+  return [theme, toggle];
 }
 
 // ---- Formatting ----
@@ -52,6 +69,7 @@ const formatSize = (bytes: number) =>
 const formatDuration = (ms: number) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
 const formatNumber = (n: number) => n.toLocaleString();
 const yesNo = (value: boolean | null | undefined) => (value == null ? '—' : value ? 'Yes' : 'No');
+const errorText = (e: unknown) => (e instanceof ApiError ? e.message : String(e));
 
 function formatRelativeDay(iso: string): string {
   const date = new Date(iso);
@@ -76,6 +94,13 @@ const KIND_LABEL: Record<GeneratedFile['kind'], string> = {
   markdown: 'AI documentation',
   other: 'Other',
 };
+
+const PERMISSION_LABEL: Record<string, string> = {
+  [ROLES.admin]: 'Manage users',
+  [ROLES.generator]: 'Generate',
+  [ROLES.dataReader]: 'View sample data',
+};
+const permissionText = (roles: string[]) => (roles.length ? roles.map((r) => PERMISSION_LABEL[r] ?? r).join(' · ') : 'View only');
 
 const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
@@ -115,23 +140,243 @@ async function copyText(text: string): Promise<boolean> {
   return ok;
 }
 
-// ---- App ----
+function Brand() {
+  return (
+    <div className="topbar-left">
+      <div className="mark">
+        <Icon name="db" />
+      </div>
+      <div className="topbar-brand">
+        <div className="brand-name">MetaXtract</div>
+        <div className="brand-sub">Database metadata &amp; snapshot generator</div>
+      </div>
+    </div>
+  );
+}
 
-type Dialog = { kind: 'guide' } | { kind: 'configuration' } | { kind: 'preview'; file: GeneratedFile } | null;
+function ThemeButton({ theme, onToggle }: { theme: Theme; onToggle: () => void }) {
+  const label = theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
+  return (
+    <button type="button" className="icon-btn" onClick={onToggle} aria-label={label} title={label}>
+      <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
+    </button>
+  );
+}
+
+// ---- Root: sign-in, first-run setup or the workspace ----
 
 export function App() {
+  const [theme, toggleTheme] = useTheme();
+  const [session, setSession] = useState<Session | null>(null);
+  const [offline, setOffline] = useState(false);
+
+  const loadSession = useCallback(async () => {
+    try {
+      setSession(await api.session());
+      setOffline(false);
+    } catch {
+      setOffline(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    // Any 401 from the API (session expired, account removed) re-reads the session, which shows sign-in.
+    setSignedOutHandler(() => void loadSession());
+    void loadSession();
+  }, [loadSession]);
+
+  // While the backend is unreachable, keep checking so the page recovers by itself.
+  useEffect(() => {
+    if (!offline) return;
+    const timer = setInterval(() => void loadSession(), POLL_MS);
+    return () => clearInterval(timer);
+  }, [offline, loadSession]);
+
+  if (offline || session === null)
+    return (
+      <AuthLayout theme={theme} onToggleTheme={toggleTheme}>
+        <div className="auth-card">
+          <div className={`setup-strip${offline ? '' : ' is-ready'}`} role="status">
+            <span className="setup-icon">
+              <Icon name={offline ? 'alert' : 'clock'} />
+            </span>
+            <div className="setup-copy">
+              <strong>{offline ? 'MetaXtract is not running' : 'Connecting…'}</strong>
+              <p>{offline ? 'Start it with Start.bat. This page reconnects by itself.' : 'Looking for the MetaXtract backend.'}</p>
+            </div>
+          </div>
+        </div>
+      </AuthLayout>
+    );
+
+  if (!session.signedIn)
+    return (
+      <AuthLayout theme={theme} onToggleTheme={toggleTheme}>
+        <SignInForm key={session.setupRequired ? 'setup' : 'login'} setup={session.setupRequired} onDone={() => void loadSession()} />
+      </AuthLayout>
+    );
+
+  return <Workspace session={session} theme={theme} onToggleTheme={toggleTheme} onSessionChanged={() => void loadSession()} />;
+}
+
+function AuthLayout({ theme, onToggleTheme, children }: { theme: Theme; onToggleTheme: () => void; children: ReactNode }) {
+  return (
+    <div className="app">
+      <header className="topbar auth-topbar">
+        <Brand />
+        <div className="top-actions">
+          <ThemeButton theme={theme} onToggle={onToggleTheme} />
+        </div>
+      </header>
+      <main className="auth-main">{children}</main>
+    </div>
+  );
+}
+
+function PasswordInput({
+  id,
+  value,
+  onChange,
+  autoComplete,
+  autoFocus,
+}: {
+  id: string;
+  value: string;
+  onChange: (value: string) => void;
+  autoComplete: string;
+  autoFocus?: boolean;
+}) {
+  const [show, setShow] = useState(false);
+  return (
+    <div className="input-wrap">
+      <input
+        id={id}
+        type={show ? 'text' : 'password'}
+        autoComplete={autoComplete}
+        autoFocus={autoFocus}
+        required
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <button type="button" aria-label={show ? 'Hide password' : 'Show password'} title={show ? 'Hide password' : 'Show password'} onClick={() => setShow((s) => !s)}>
+        <Icon name={show ? 'eyeoff' : 'eye'} />
+      </button>
+    </div>
+  );
+}
+
+function FormError({ error }: { error: string | null }) {
+  return error ? (
+    <div className="inline-error" role="alert">
+      <Icon name="alert" />
+      <span>{error}</span>
+    </div>
+  ) : null;
+}
+
+function SignInForm({ setup, onDone }: { setup: boolean; onDone: () => void }) {
+  const [userName, setUserName] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (setup && password.length < MIN_PASSWORD) return setError(`Use at least ${MIN_PASSWORD} characters for the password.`);
+    if (setup && password !== confirm) return setError('The two passwords do not match.');
+    setBusy(true);
+    try {
+      if (setup) await api.setup(userName.trim(), password);
+      else await api.login(userName.trim(), password);
+      onDone();
+    } catch (err) {
+      setError(errorText(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className="auth-card" onSubmit={(e) => void submit(e)}>
+      <p className="eyebrow">
+        <Icon name={setup ? 'shield' : 'lock'} style={{ width: 14, height: 14 }} /> {setup ? 'FIRST-TIME SETUP' : 'SIGN IN'}
+      </p>
+      <h1>{setup ? 'Create your account' : 'Sign in to MetaXtract'}</h1>
+      <p className="lead">
+        {setup
+          ? 'This is the first account on this MetaXtract. It can generate snapshots, view sample data and add other users.'
+          : 'Use the user name and password you were given.'}
+      </p>
+      <FormError error={error} />
+      <div className="field">
+        <label htmlFor="userName">User name</label>
+        <div className="input-wrap">
+          <input
+            id="userName"
+            autoComplete="username"
+            autoFocus
+            required
+            spellCheck={false}
+            value={userName}
+            onChange={(e) => setUserName(e.target.value)}
+          />
+        </div>
+      </div>
+      <div className="field">
+        <label htmlFor="password">Password</label>
+        <PasswordInput id="password" value={password} onChange={setPassword} autoComplete={setup ? 'new-password' : 'current-password'} />
+        {setup && <div className="fieldsmall">At least {MIN_PASSWORD} characters.</div>}
+      </div>
+      {setup && (
+        <div className="field">
+          <label htmlFor="confirm">Repeat password</label>
+          <PasswordInput id="confirm" value={confirm} onChange={setConfirm} autoComplete="new-password" />
+        </div>
+      )}
+      <button type="submit" className="btn primary auth-submit" disabled={busy}>
+        {busy ? 'Please wait…' : setup ? 'Create account and sign in' : 'Sign in'}
+      </button>
+      {!setup && <p className="auth-foot">Forgot your password? Ask someone who manages users to set a new one.</p>}
+    </form>
+  );
+}
+
+// ---- Workspace ----
+
+type Dialog =
+  | { kind: 'guide' }
+  | { kind: 'configuration' }
+  | { kind: 'preview'; file: GeneratedFile }
+  | { kind: 'password' }
+  | { kind: 'users' }
+  | null;
+
+function Workspace({
+  session,
+  theme,
+  onToggleTheme,
+  onSessionChanged,
+}: {
+  session: Session;
+  theme: Theme;
+  onToggleTheme: () => void;
+  onSessionChanged: () => void;
+}) {
   const [status, setStatus] = useState<BackendStatus | null>(null);
   const [online, setOnline] = useState<boolean | null>(null);
   const [files, setFiles] = useState<GeneratedFile[]>([]);
   const [config, setConfig] = useState<BackendConfiguration | null>(null);
-  const [apiKey, setApiKey] = useState(() => readStorage(session, KEY_STORAGE));
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<GenerationResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [theme, setTheme] = useState(initialTheme);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
+
+  const mayGenerate = session.roles.includes(ROLES.generator);
+  const mayViewData = session.roles.includes(ROLES.dataReader);
+  const mayManageUsers = session.roles.includes(ROLES.admin);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -145,8 +390,9 @@ export function App() {
       setStatus(s);
       setFiles(f.files);
       setOnline(true);
-    } catch {
-      setOnline(false);
+    } catch (e) {
+      // A 401 already returns to the sign-in page; anything else means the backend is unreachable.
+      if (!(e instanceof ApiError && e.status === 401)) setOnline(false);
     }
   }, []);
 
@@ -169,14 +415,8 @@ export function App() {
     };
   }, [online]);
 
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
-    document.documentElement.style.colorScheme = theme;
-  }, [theme]);
-
   const busy = running || status?.isGenerating === true;
-  const keysConfigured = status?.apiKeyConfigured === true;
-  const canGenerate = online === true && keysConfigured && !busy && apiKey.trim().length > 0;
+  const canGenerate = online === true && mayGenerate && !busy;
   const summary: GenerationSummary | null = result ?? status?.lastGeneration ?? null;
 
   const generate = async () => {
@@ -184,11 +424,11 @@ export function App() {
     setError(null);
     setResult(null);
     try {
-      const r = await api.generate(apiKey.trim());
+      const r = await api.generate();
       setResult(r);
       showToast(r.status === 'Succeeded' ? `Snapshot generated: ${r.tableCount} tables.` : `Snapshot finished: ${r.status}.`);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorText(e));
     } finally {
       setRunning(false);
       void refresh();
@@ -198,31 +438,33 @@ export function App() {
   const scrollTo = (id: 'generate' | 'files' | 'source') =>
     document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
-  const toggleTheme = () => {
-    const next = theme === 'dark' ? 'light' : 'dark';
-    setTheme(next);
-    writeStorage(local, THEME_STORAGE, next);
-  };
-
   const downloadFile = async (file: GeneratedFile) => {
     try {
-      saveBlob(await api.fileContent(file.path, apiKey.trim() || undefined), fileName(file.path));
+      saveBlob(await api.fileContent(file.path), fileName(file.path));
     } catch (e) {
-      showToast(e instanceof ApiError ? e.message : String(e));
+      showToast(errorText(e));
     }
   };
 
   const downloadAll = async () => {
     try {
-      const { blob, name, skipped } = await api.archive(apiKey.trim() || undefined);
+      const { blob, name, skipped } = await api.archive();
       saveBlob(blob, name);
       showToast(
         skipped > 0
-          ? `Downloaded zip without ${skipped} sample-data file${skipped === 1 ? '' : 's'} (needs a DataReader key).`
+          ? `Downloaded zip without ${skipped} sample-data file${skipped === 1 ? '' : 's'} (your account cannot view sample data).`
           : 'Downloaded all files as a zip.',
       );
     } catch (e) {
-      showToast(e instanceof ApiError ? e.message : String(e));
+      showToast(errorText(e));
+    }
+  };
+
+  const signOut = async () => {
+    try {
+      await api.logout();
+    } finally {
+      onSessionChanged();
     }
   };
 
@@ -232,30 +474,20 @@ export function App() {
     <div className="app">
       <div className="workspace">
         <header className="topbar">
-          <div className="topbar-left">
-            <div className="mark">
-              <Icon name="db" />
-            </div>
-            <div className="topbar-brand">
-              <div className="brand-name">MetaXtract</div>
-              <div className="brand-sub">Database metadata &amp; snapshot generator</div>
-            </div>
-          </div>
+          <Brand />
           <div className="top-actions">
             <StatusPill online={online} busy={busy} />
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={toggleTheme}
-              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-              title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            >
-              <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
-            </button>
+            <ThemeButton theme={theme} onToggle={onToggleTheme} />
             <button type="button" className="btn secondary small" onClick={() => setDialog({ kind: 'configuration' })}>
               <Icon name="settings" />
               Configuration
             </button>
+            <UserMenu
+              session={session}
+              onPassword={() => setDialog({ kind: 'password' })}
+              onUsers={mayManageUsers ? () => setDialog({ kind: 'users' }) : undefined}
+              onSignOut={() => void signOut()}
+            />
           </div>
         </header>
 
@@ -287,16 +519,11 @@ export function App() {
             <div>
               <GenerateCard
                 online={online}
-                keysConfigured={keysConfigured}
+                mayGenerate={mayGenerate}
                 busy={busy}
                 canGenerate={canGenerate}
                 hasFiles={status?.hasGeneratedFiles === true}
-                apiKey={apiKey}
                 error={error}
-                onKeyChange={(value) => {
-                  setApiKey(value);
-                  writeStorage(session, KEY_STORAGE, value);
-                }}
                 onGenerate={() => void generate()}
                 onHelp={() => setDialog({ kind: 'guide' })}
               />
@@ -311,6 +538,7 @@ export function App() {
               />
               <FilesCard
                 files={files}
+                mayViewData={mayViewData}
                 onPreview={(file) => setDialog({ kind: 'preview', file })}
                 onDownload={(file) => void downloadFile(file)}
                 onDownloadAll={() => void downloadAll()}
@@ -320,19 +548,87 @@ export function App() {
         </main>
       </div>
 
-      {dialog?.kind === 'guide' && <GuideDialog onClose={() => setDialog(null)} onCopy={(t) => void copyPath(t)} />}
+      {dialog?.kind === 'guide' && <GuideDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === 'configuration' && <ConfigurationDialog config={config} online={online} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'preview' && (
-        <PreviewDialog
-          file={dialog.file}
-          apiKey={apiKey.trim() || undefined}
+        <PreviewDialog file={dialog.file} onClose={() => setDialog(null)} onDownload={() => void downloadFile(dialog.file)} />
+      )}
+      {dialog?.kind === 'password' && (
+        <PasswordDialog
           onClose={() => setDialog(null)}
-          onDownload={() => void downloadFile(dialog.file)}
+          onSaved={() => {
+            setDialog(null);
+            showToast('Password changed.');
+          }}
         />
       )}
+      {dialog?.kind === 'users' && <UsersDialog currentUser={session.userName ?? ''} onClose={() => setDialog(null)} onToast={showToast} />}
       {toast && (
         <div className="toast" role="status">
           {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function UserMenu({
+  session,
+  onPassword,
+  onUsers,
+  onSignOut,
+}: {
+  session: Session;
+  onPassword: () => void;
+  onUsers?: () => void;
+  onSignOut: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onMouse = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    document.addEventListener('mousedown', onMouse);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onMouse);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const pick = (action: () => void) => () => {
+    setOpen(false);
+    action();
+  };
+
+  return (
+    <div className="user-menu" ref={ref}>
+      <button type="button" className="user-button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <span className="avatar" aria-hidden="true">
+          {(session.userName ?? '?').slice(0, 1).toUpperCase()}
+        </span>
+        <span className="user-name">{session.userName}</span>
+        <Icon name="chev" className="user-chev" />
+      </button>
+      {open && (
+        <div className="menu" role="menu">
+          <div className="menu-head">
+            <strong>{session.userName}</strong>
+            <span>{permissionText(session.roles)}</span>
+          </div>
+          <button type="button" role="menuitem" onClick={pick(onPassword)}>
+            <Icon name="lock" /> Change password
+          </button>
+          {onUsers && (
+            <button type="button" role="menuitem" onClick={pick(onUsers)}>
+              <Icon name="settings" /> Manage users
+            </button>
+          )}
+          <button type="button" role="menuitem" onClick={pick(onSignOut)}>
+            <Icon name="arrow" /> Sign out
+          </button>
         </div>
       )}
     </div>
@@ -433,18 +729,15 @@ function Metric({
 
 function GenerateCard(props: {
   online: boolean | null;
-  keysConfigured: boolean;
+  mayGenerate: boolean;
   busy: boolean;
   canGenerate: boolean;
   hasFiles: boolean;
-  apiKey: string;
   error: string | null;
-  onKeyChange: (value: string) => void;
   onGenerate: () => void;
   onHelp: () => void;
 }) {
-  const { online, keysConfigured, busy, canGenerate, hasFiles, apiKey, error } = props;
-  const [showKey, setShowKey] = useState(false);
+  const { online, mayGenerate, busy, canGenerate, hasFiles, error } = props;
 
   const [ready, title, text] =
     online === null
@@ -453,11 +746,9 @@ function GenerateCard(props: {
         ? [false, 'Backend is offline', 'Start MetaXtract with Start.bat, then this page connects automatically.']
         : busy
           ? [true, 'Generating snapshot…', 'Reading the catalog and sanitized samples. This can take a minute.']
-          : !keysConfigured
-            ? [false, 'No access key set up yet', 'Open Setup help to create one. It takes a minute and a restart.']
-            : !apiKey.trim()
-              ? [false, 'Enter your API key', 'Paste the access key you were given. It is kept only until you close this browser tab.']
-              : [true, 'Ready to generate', 'Existing files are kept if the database cannot be read.'];
+          : !mayGenerate
+            ? [false, 'Your account cannot generate', 'You can view the files. Ask someone who manages users to allow generating.']
+            : [true, 'Ready to generate', 'Existing files are kept if the database cannot be read.'];
 
   const label = busy ? 'Generating…' : hasFiles ? 'Regenerate snapshot' : 'Generate snapshot';
 
@@ -484,39 +775,7 @@ function GenerateCard(props: {
             </button>
           )}
         </div>
-        <div className="field">
-          <label htmlFor="apiKey">API key</label>
-          <div className="input-wrap">
-            <input
-              id="apiKey"
-              type={showKey ? 'text' : 'password'}
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="Enter your X-API-Key"
-              aria-describedby="keyHelp"
-              value={apiKey}
-              onChange={(e) => props.onKeyChange(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && canGenerate && props.onGenerate()}
-            />
-            <button
-              type="button"
-              aria-label={showKey ? 'Hide API key' : 'Show API key'}
-              title={showKey ? 'Hide API key' : 'Show API key'}
-              onClick={() => setShowKey((s) => !s)}
-            >
-              <Icon name={showKey ? 'eyeoff' : 'eye'} />
-            </button>
-          </div>
-          <div className="fieldsmall" id="keyHelp">
-            The access key from setup — not the long fingerprint in appsettings.json.
-          </div>
-        </div>
-        {error && (
-          <div className="inline-error" role="alert">
-            <Icon name="alert" />
-            <span>{error}</span>
-          </div>
-        )}
+        <FormError error={error} />
         <div className="section-footer">
           <span className="foot-info">
             <Icon name="shield" /> Read-only access. Sample values are sanitized before they are written.
@@ -668,11 +927,13 @@ function Detail({ label, value, mono }: { label: string; value: ReactNode; mono?
 
 function FilesCard({
   files,
+  mayViewData,
   onPreview,
   onDownload,
   onDownloadAll,
 }: {
   files: GeneratedFile[];
+  mayViewData: boolean;
   onPreview: (file: GeneratedFile) => void;
   onDownload: (file: GeneratedFile) => void;
   onDownloadAll: () => void;
@@ -716,38 +977,44 @@ function FilesCard({
             <p className="no-match">No files match that search.</p>
           ) : (
             <ul className="file-rows">
-              {filtered.map((f) => (
-                <li className="file-row" key={f.path}>
-                  <span className={`file-type ${f.kind === 'markdown' ? 'md' : ''}`}>{f.kind === 'markdown' ? 'MD' : 'JSON'}</span>
-                  <div className="file-main">
-                    <b title={f.path}>{fileName(f.path)}</b>
-                    <span>
-                      {KIND_LABEL[f.kind]}
-                      {f.kind === 'tableData' && <Icon name="lock" className="inline-icon" />}
-                      {f.path.includes('/') && <> · {f.path.slice(0, f.path.lastIndexOf('/'))}</>} · {formatDateTime(f.lastModifiedUtc)}
-                    </span>
-                  </div>
-                  <span className="file-size">{formatSize(f.sizeBytes)}</span>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    title={`Preview ${fileName(f.path)}`}
-                    aria-label={`Preview ${fileName(f.path)}`}
-                    onClick={() => onPreview(f)}
-                  >
-                    <Icon name="eye" />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    title={`Download ${fileName(f.path)}`}
-                    aria-label={`Download ${fileName(f.path)}`}
-                    onClick={() => onDownload(f)}
-                  >
-                    <Icon name="down" />
-                  </button>
-                </li>
-              ))}
+              {filtered.map((f) => {
+                const locked = f.kind === 'tableData' && !mayViewData;
+                const lockedHint = 'Your account cannot view sample data';
+                return (
+                  <li className="file-row" key={f.path}>
+                    <span className={`file-type ${f.kind === 'markdown' ? 'md' : ''}`}>{f.kind === 'markdown' ? 'MD' : 'JSON'}</span>
+                    <div className="file-main">
+                      <b title={f.path}>{fileName(f.path)}</b>
+                      <span>
+                        {KIND_LABEL[f.kind]}
+                        {locked && <Icon name="lock" className="inline-icon" />}
+                        {f.path.includes('/') && <> · {f.path.slice(0, f.path.lastIndexOf('/'))}</>} · {formatDateTime(f.lastModifiedUtc)}
+                      </span>
+                    </div>
+                    <span className="file-size">{formatSize(f.sizeBytes)}</span>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={locked ? lockedHint : `Preview ${fileName(f.path)}`}
+                      aria-label={`Preview ${fileName(f.path)}`}
+                      disabled={locked}
+                      onClick={() => onPreview(f)}
+                    >
+                      <Icon name="eye" />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={locked ? lockedHint : `Download ${fileName(f.path)}`}
+                      aria-label={`Download ${fileName(f.path)}`}
+                      disabled={locked}
+                      onClick={() => onDownload(f)}
+                    >
+                      <Icon name="down" />
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
           <div className="mini-foot">
@@ -800,9 +1067,9 @@ function Modal({ title, subtitle, onClose, children, wide }: { title: string; su
   );
 }
 
-function GuideDialog({ onClose, onCopy }: { onClose: () => void; onCopy: (text: string) => void }) {
+function GuideDialog({ onClose }: { onClose: () => void }) {
   return (
-    <Modal title="Set up MetaXtract" subtitle="One-time setup, usually done by whoever installs MetaXtract." onClose={onClose} wide>
+    <Modal title="Set up MetaXtract" subtitle="One-time setup, usually done by whoever installs MetaXtract." onClose={onClose}>
       <ol className="guide-steps">
         <li>
           <strong>Start MetaXtract.</strong> Double-click <code>Start.bat</code> in the MetaXtract folder. This page connects by
@@ -813,21 +1080,18 @@ function GuideDialog({ onClose, onCopy }: { onClose: () => void; onCopy: (text: 
           under <code>ConnectionStrings</code>, then restart MetaXtract.
         </li>
         <li>
-          <strong>Create an access key.</strong> The access key works like a password for the Generate button. Use{' '}
-          <em>Create a key</em> below: it gives you the key to keep, and a line to paste into <code>appsettings.json</code>. That
-          line only holds a scrambled fingerprint of the key, so the file never contains the key itself. Restart MetaXtract after
-          saving the file.
+          <strong>Sign in.</strong> The first time, the page asks you to create an account; that account can do everything.
+          Add colleagues under your name → <em>Manage users</em>, and choose what each of them may do.
         </li>
         <li>
-          <strong>Generate.</strong> Paste the key (not the fingerprint) into <em>API key</em> on this page and select{' '}
-          <em>Generate snapshot</em>.
+          <strong>Generate.</strong> Select <em>Generate snapshot</em>. The files appear under <em>Generated files</em>.
         </li>
       </ol>
-      <KeyCreator onCopy={onCopy} />
       <div className="security-note">
         <Icon name="help" />
         <span>
-          More detail is in <code>README.md</code> in the MetaXtract folder.
+          Accounts are stored in <code>users.json</code> next to <code>appsettings.json</code> (passwords only as salted hashes).
+          Keep a copy of it when you update MetaXtract. More detail is in <code>README.md</code>.
         </span>
       </div>
       <div className="modal-foot">
@@ -839,83 +1103,252 @@ function GuideDialog({ onClose, onCopy }: { onClose: () => void; onCopy: (text: 
   );
 }
 
-/** Creates a random access key and the matching appsettings.json entry, entirely in the browser. */
-function KeyCreator({ onCopy }: { onCopy: (text: string) => void }) {
-  const [canViewData, setCanViewData] = useState(true);
-  const [created, setCreated] = useState<{ key: string; hash: string } | null>(null);
+function PasswordDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const create = async () => {
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
     setError(null);
+    if (next.length < MIN_PASSWORD) return setError(`Use at least ${MIN_PASSWORD} characters for the new password.`);
+    if (next !== confirm) return setError('The two new passwords do not match.');
+    setBusy(true);
     try {
-      const bytes = crypto.getRandomValues(new Uint8Array(32));
-      const key = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
-      const hash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-      setCreated({ key, hash });
-    } catch {
-      // crypto.subtle needs a secure context (localhost or https).
-      setError('This browser cannot create a key here. Open MetaXtract at http://localhost, or follow README.md.');
+      await api.changePassword(current, next);
+      onSaved();
+    } catch (err) {
+      setError(errorText(err));
+      setBusy(false);
     }
   };
 
-  const roles = canViewData ? '"MetaXtract.Generator", "MetaXtract.DataReader"' : '"MetaXtract.Generator"';
-  const entry = created ? `"ApiKeys": [ { "Name": "main", "KeySha256": "${created.hash}", "Roles": [ ${roles} ] } ]` : '';
+  return (
+    <Modal title="Change password" subtitle="Other browsers signed in with this account will be signed out." onClose={onClose}>
+      <form onSubmit={(e) => void submit(e)}>
+        <FormError error={error} />
+        <div className="field">
+          <label htmlFor="currentPassword">Current password</label>
+          <PasswordInput id="currentPassword" value={current} onChange={setCurrent} autoComplete="current-password" autoFocus />
+        </div>
+        <div className="field">
+          <label htmlFor="newPassword">New password</label>
+          <PasswordInput id="newPassword" value={next} onChange={setNext} autoComplete="new-password" />
+          <div className="fieldsmall">At least {MIN_PASSWORD} characters.</div>
+        </div>
+        <div className="field">
+          <label htmlFor="confirmPassword">Repeat new password</label>
+          <PasswordInput id="confirmPassword" value={confirm} onChange={setConfirm} autoComplete="new-password" />
+        </div>
+        <div className="modal-foot">
+          <button type="button" className="btn secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn primary" disabled={busy}>
+            {busy ? 'Saving…' : 'Change password'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function UsersDialog({ currentUser, onClose, onToast }: { currentUser: string; onClose: () => void; onToast: (message: string) => void }) {
+  const [users, setUsers] = useState<UserInfo[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [resetFor, setResetFor] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setUsers(await api.users());
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const remove = async (userName: string) => {
+    if (!window.confirm(`Remove ${userName}? They will be signed out and can no longer sign in.`)) return;
+    setError(null);
+    try {
+      await api.removeUser(userName);
+      onToast(`Removed ${userName}.`);
+      void load();
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
 
   return (
-    <div className="key-creator">
-      <div className="key-creator-head">
-        <div>
-          <strong>Create a key</strong>
-          <p>Made in this browser and never sent anywhere.</p>
-        </div>
-        <button type="button" className="btn secondary small" onClick={() => void create()}>
-          <Icon name="lock" /> {created ? 'Create another' : 'Create a key'}
+    <Modal title="Manage users" subtitle="Who can sign in to this MetaXtract, and what they may do." onClose={onClose} wide>
+      <FormError error={error} />
+      {users === null ? (
+        <p className="muted-text">Loading…</p>
+      ) : (
+        <ul className="user-list">
+          {users.map((u) => (
+            <li key={u.userName} className="user-row">
+              <span className="avatar" aria-hidden="true">
+                {u.userName.slice(0, 1).toUpperCase()}
+              </span>
+              <div className="user-main">
+                <b>
+                  {u.userName}
+                  {u.userName.toLowerCase() === currentUser.toLowerCase() && <span className="you-tag">you</span>}
+                </b>
+                <span>{permissionText(u.roles)}</span>
+              </div>
+              <button type="button" className="text-action" onClick={() => setResetFor(resetFor === u.userName ? null : u.userName)}>
+                Set password
+              </button>
+              {u.userName.toLowerCase() !== currentUser.toLowerCase() && (
+                <button type="button" className="text-action danger" onClick={() => void remove(u.userName)}>
+                  Remove
+                </button>
+              )}
+              {resetFor === u.userName && (
+                <ResetPasswordForm
+                  userName={u.userName}
+                  onDone={() => {
+                    setResetFor(null);
+                    onToast(`New password set for ${u.userName}.`);
+                  }}
+                />
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <AddUserForm
+        onAdded={(userName) => {
+          onToast(`Added ${userName}.`);
+          void load();
+        }}
+      />
+      <div className="modal-foot">
+        <button type="button" className="btn secondary" onClick={onClose}>
+          Close
         </button>
       </div>
-      <label className="check-row">
-        <input type="checkbox" checked={canViewData} onChange={(e) => setCanViewData(e.target.checked)} />
-        <span>
-          <strong>Also allow viewing sample data</strong>
-          <small>Lets this key preview and download the sanitized sample rows (*.data.json).</small>
-        </span>
-      </label>
-      {error && (
-        <div className="inline-error" role="alert">
-          <Icon name="alert" />
-          <span>{error}</span>
+    </Modal>
+  );
+}
+
+function ResetPasswordForm({ userName, onDone }: { userName: string; onDone: () => void }) {
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (password.length < MIN_PASSWORD) return setError(`Use at least ${MIN_PASSWORD} characters.`);
+    setBusy(true);
+    try {
+      await api.resetPassword(userName, password);
+      onDone();
+    } catch (err) {
+      setError(errorText(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className="inline-form" onSubmit={(e) => void submit(e)}>
+      <FormError error={error} />
+      <label htmlFor={`reset-${userName}`}>New password for {userName}</label>
+      <div className="inline-form-row">
+        <PasswordInput id={`reset-${userName}`} value={password} onChange={setPassword} autoComplete="new-password" autoFocus />
+        <button type="submit" className="btn primary small" disabled={busy}>
+          Save
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function AddUserForm({ onAdded }: { onAdded: (userName: string) => void }) {
+  const [userName, setUserName] = useState('');
+  const [password, setPassword] = useState('');
+  const [canGenerate, setCanGenerate] = useState(true);
+  const [canViewData, setCanViewData] = useState(false);
+  const [canManageUsers, setCanManageUsers] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (password.length < MIN_PASSWORD) return setError(`Use at least ${MIN_PASSWORD} characters for the password.`);
+    setBusy(true);
+    try {
+      const added = await api.addUser({ userName: userName.trim(), password, canGenerate, canViewData, canManageUsers });
+      setUserName('');
+      setPassword('');
+      setCanGenerate(true);
+      setCanViewData(false);
+      setCanManageUsers(false);
+      onAdded(added.userName);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className="add-user" onSubmit={(e) => void submit(e)}>
+      <h3>Add a user</h3>
+      <FormError error={error} />
+      <div className="add-user-grid">
+        <div className="field">
+          <label htmlFor="newUserName">User name</label>
+          <div className="input-wrap">
+            <input id="newUserName" autoComplete="off" spellCheck={false} required value={userName} onChange={(e) => setUserName(e.target.value)} />
+          </div>
         </div>
-      )}
-      {created && (
-        <>
-          <div className="key-step">
-            <span className="key-step-no">A</span>
-            <div>
-              <strong>Your key</strong> — save it somewhere safe, like a password. You type this on the page.
-            </div>
-          </div>
-          <div className="code-block">
-            <code>{created.key}</code>
-            <button type="button" onClick={() => onCopy(created.key)}>
-              Copy
-            </button>
-          </div>
-          <div className="key-step">
-            <span className="key-step-no">B</span>
-            <div>
-              <strong>Line for appsettings.json</strong> — replace the existing <code>"ApiKeys": []</code> line under{' '}
-              <code>"Security"</code> with this, save, and restart MetaXtract.
-            </div>
-          </div>
-          <div className="code-block">
-            <code>{entry}</code>
-            <button type="button" onClick={() => onCopy(entry)}>
-              Copy
-            </button>
-          </div>
-        </>
-      )}
-    </div>
+        <div className="field">
+          <label htmlFor="newUserPassword">Password</label>
+          <PasswordInput id="newUserPassword" value={password} onChange={setPassword} autoComplete="new-password" />
+          <div className="fieldsmall">Tell the user this password; they can change it after signing in.</div>
+        </div>
+      </div>
+      <fieldset className="permissions">
+        <legend>Allowed to</legend>
+        <label className="check-row">
+          <input type="checkbox" checked={canGenerate} onChange={(e) => setCanGenerate(e.target.checked)} />
+          <span>
+            <strong>Generate snapshots</strong>
+            <small>Read the database and rewrite the files.</small>
+          </span>
+        </label>
+        <label className="check-row">
+          <input type="checkbox" checked={canViewData} onChange={(e) => setCanViewData(e.target.checked)} />
+          <span>
+            <strong>View sample data</strong>
+            <small>Preview and download the sanitized sample rows (*.data.json).</small>
+          </span>
+        </label>
+        <label className="check-row">
+          <input type="checkbox" checked={canManageUsers} onChange={(e) => setCanManageUsers(e.target.checked)} />
+          <span>
+            <strong>Manage users</strong>
+            <small>Add and remove users and set their passwords.</small>
+          </span>
+        </label>
+      </fieldset>
+      <div className="add-user-foot">
+        <span className="muted-text">Everyone who can sign in can see the metadata files.</span>
+        <button type="submit" className="btn primary small" disabled={busy}>
+          {busy ? 'Adding…' : 'Add user'}
+        </button>
+      </div>
+    </form>
   );
 }
 
@@ -975,11 +1408,8 @@ function ConfigurationDialog({ config, online, onClose }: { config: BackendConfi
             />
           </ConfigSection>
           <ConfigSection title="Security">
-            <Detail
-              label="API keys"
-              value={config.security.apiKeyCount ? `${config.security.apiKeyCount} configured` : <span className="warn-text">None configured</span>}
-            />
-            <Detail label="Metadata requires key" value={yesNo(config.security.requireAuthForMetadata)} />
+            <Detail label="User accounts" value={formatNumber(config.security.userCount)} />
+            <Detail label="Sign-in lasts" value={`${config.security.sessionHours} h without activity`} />
           </ConfigSection>
           <div className="output-head config-output">
             <span>Output folder</span>
@@ -1014,14 +1444,14 @@ function ConfigSection({ title, children }: { title: string; children: ReactNode
   );
 }
 
-function PreviewDialog({ file, apiKey, onClose, onDownload }: { file: GeneratedFile; apiKey?: string; onClose: () => void; onDownload: () => void }) {
+function PreviewDialog({ file, onClose, onDownload }: { file: GeneratedFile; onClose: () => void; onDownload: () => void }) {
   const [content, setContent] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     api
-      .fileContent(file.path, apiKey)
+      .fileContent(file.path)
       .then((blob) => blob.text())
       .then((text) => {
         if (cancelled) return;
@@ -1035,11 +1465,11 @@ function PreviewDialog({ file, apiKey, onClose, onDownload }: { file: GeneratedF
         }
         setContent(shown);
       })
-      .catch((e) => !cancelled && setError(e instanceof ApiError ? e.message : String(e)));
+      .catch((e) => !cancelled && setError(errorText(e)));
     return () => {
       cancelled = true;
     };
-  }, [file.path, apiKey]);
+  }, [file.path]);
 
   const truncated = content !== null && content.length > PREVIEW_LIMIT;
   return (

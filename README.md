@@ -38,8 +38,9 @@ browser. Server output goes to `backend.log` in the repository root. **`scripts\
   output folder, a Generate/Regenerate button with the last run's counts, errors and warnings, and the
   generated files with search, preview, download and **Download all** (zip). Light and dark themes;
   the choice is remembered in the browser.
-- Generating requires an API key with the `MetaXtract.Generator` role (see [Run](#run)). Enter it in the
-  page; it is kept only for the browser session.
+- **Sign-in:** the first visit asks you to create an account (it can do everything). Add colleagues
+  under your name → **Manage users** and choose what each may do: generate, view sample data, manage
+  users. See [Sign-in](#sign-in).
 - UI development: run the backend, then `npm run dev` in `src/metaxtract-ui`
   (http://localhost:5178, `/api` is proxied to port 5277).
 
@@ -85,8 +86,6 @@ Each run replaces `publish\MetaXtract\`. Edit settings on the target machine, no
 2. Edit `appsettings.json` in that folder:
    - **`Server=`** in `Database:ConnectionStrings:SqlServer`: the SQL Server the machine should read from.
      `localhost` only works if SQL Server runs on that machine.
-   - **`Security:ApiKeys`**: add a key with the `MetaXtract.Generator` role. Store only its SHA-256 hash
-     (`KeySha256`). `README.md` in the package has the PowerShell command to compute it.
 3. Optional but recommended: set the masking key as a user environment variable so mask tokens stay
    stable between runs (use the same value as on your development machine for identical tokens):
    ```powershell
@@ -108,51 +107,80 @@ is `metaxtract.log`.
 
 How the package differs from the development setup:
 
-- It runs in the **Production** environment, so user-secrets are not used. Keys come from
-  `appsettings.json` or environment variables.
+- It runs in the **Production** environment, so user-secrets are not used. Settings come from
+  `appsettings.json` or environment variables, accounts from `users.json` next to it.
 - Swagger (`/swagger`) is not available.
 - `Stop.bat` / `Stop.ps1` stop whatever listens on the port, so other copies are not affected.
 
 To update the target machine, run `scripts\Publish.bat` again and copy the new files over the old folder, **except
-`appsettings.json`**: keep your edited copy (back it up first) and the `docs\db` folder.
+`appsettings.json`**: keep your edited copy (back it up first), `users.json` (the accounts) and the
+`docs\db` folder.
 
 ## Run
 
 ```powershell
 cd src/MetaXtract.Api
-dotnet user-secrets set "Security:ApiKeys:0:Name"    "local-admin"
-dotnet user-secrets set "Security:ApiKeys:0:Key"     "<a long random key>"
-dotnet user-secrets set "Security:ApiKeys:0:Roles:0" "MetaXtract.Generator"
-dotnet user-secrets set "Security:ApiKeys:0:Roles:1" "MetaXtract.DataReader"
-dotnet user-secrets set "Sanitization:MaskingKey"    "<another long random key>"
+dotnet user-secrets set "Sanitization:MaskingKey" "<a long random key>"
 dotnet run --launch-profile http
 ```
 
-Swagger UI (Development only): http://localhost:5277/swagger
+Swagger UI (Development only): http://localhost:5277/swagger (sign in on the page first; Swagger uses
+the same session).
+
+From PowerShell, sign in once and reuse the session cookie:
 
 ```powershell
-$h = @{ 'X-API-Key' = '<your key>' }
-Invoke-RestMethod http://localhost:5277/api/database/generate -Method Post -Headers $h
-Invoke-RestMethod http://localhost:5277/api/database/tables
-Invoke-RestMethod http://localhost:5277/api/database/tables/dbo/Orders/data -Headers $h
+$s = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+$login = @{ userName = 'admin'; password = '<your password>' } | ConvertTo-Json
+Invoke-RestMethod http://localhost:5277/api/auth/login -Method Post -Body $login -ContentType 'application/json' -WebSession $s
+Invoke-RestMethod http://localhost:5277/api/database/generate -Method Post -WebSession $s
+Invoke-RestMethod http://localhost:5277/api/database/tables -WebSession $s
 ```
+
+## Sign-in
+
+MetaXtract uses its own accounts with a sign-in page. There are no API keys.
+
+- **First account:** while no account exists, the page asks for one. It gets every permission. This is
+  only possible once; afterwards new users are added from the page.
+- **Permissions** (chosen per user under **Manage users**):
+
+  | Permission | Role | Allows |
+  |---|---|---|
+  | Generate snapshots | `MetaXtract.Generator` | `POST /api/database/generate` |
+  | View sample data | `MetaXtract.DataReader` | `*.data.json` (preview, download, zip, `/tables/{schema}/{table}/data`) |
+  | Manage users | `MetaXtract.Admin` | Add and remove users, set their passwords |
+
+  Every signed-in user can read the metadata (status details, files, configuration, schema JSON, Markdown).
+- **Storage:** `Security:UsersFile` (default `users.json` next to `appsettings.json`; in development
+  `src/MetaXtract.Api/users.json`, git-ignored). Passwords are hashed with ASP.NET Core Identity's
+  password hasher (PBKDF2 with a random salt); the file never contains a password.
+- **Session:** an HTTP-only, `SameSite=Strict` cookie that ends after `Security:SessionHours` (default 8)
+  without activity. Changing or resetting a password, or removing the user, ends that user's other sessions.
+- **Protection:** five wrong passwords lock that user name for 5 minutes. State-changing requests whose
+  `Origin` is another site are refused.
+- **Lost every account:** stop MetaXtract, delete `users.json` and start it again.
 
 ## Endpoints
 
 | Method | Route | Auth | Returns |
 |---|---|---|---|
-| POST | `/api/database/generate` | role `MetaXtract.Generator` | Run summary. `409` if a run is already in progress, `503` if the catalog could not be read (existing files are kept). |
-| GET | `/api/database/status` | none by default ¹ | Configured target, output directory, whether a run is in progress, last run summary (no database connection) |
-| GET | `/api/database/files` | none by default ¹ | Files in the output directory |
-| GET | `/api/database/files/content?path=` | none by default ¹; `*.data.json` needs role `MetaXtract.DataReader` | One generated file (JSON or Markdown, subfolders allowed) |
-| GET | `/api/database/files/archive` | none by default ¹ | All generated files as a zip; sample-data files only with role `MetaXtract.DataReader` (count left out in `X-MetaXtract-Skipped`) |
-| GET | `/api/database/configuration` | none by default ¹ | Effective settings: connection (server, database, authentication, encryption; never passwords), extraction, sampling, sanitization, security, output folder |
-| GET | `/api/database/overview` | none by default ¹ | `database.json` |
-| GET | `/api/database/tables?schema=` | none by default ¹ | Table index from `database.json` |
-| GET | `/api/database/tables/{schema}/{table}` | none by default ¹ | `{schema}.{table}.json` |
-| GET | `/api/database/tables/{schema}/{table}/data` | role `MetaXtract.DataReader` | `{schema}.{table}.data.json` |
+| POST | `/api/database/generate` | Generate permission | Run summary. `409` if a run is already in progress, `503` if the catalog could not be read (existing files are kept). |
+| GET | `/api/database/status` | none ¹ | Configured target, output directory, whether a run is in progress, last run summary (no database connection) |
+| GET | `/api/database/files` | signed in | Files in the output directory |
+| GET | `/api/database/files/content?path=` | signed in; `*.data.json` needs View sample data | One generated file (JSON or Markdown, subfolders allowed) |
+| GET | `/api/database/files/archive` | signed in | All generated files as a zip; sample-data files only with View sample data (count left out in `X-MetaXtract-Skipped`) |
+| GET | `/api/database/configuration` | signed in | Effective settings: connection (server, database, authentication, encryption; never passwords), extraction, sampling, sanitization, security, output folder |
+| GET | `/api/database/overview` | signed in | `database.json` |
+| GET | `/api/database/tables?schema=` | signed in | Table index from `database.json` |
+| GET | `/api/database/tables/{schema}/{table}` | signed in | `{schema}.{table}.json` |
+| GET | `/api/database/tables/{schema}/{table}/data` | View sample data | `{schema}.{table}.data.json` |
 
-¹ Set `Security:RequireAuthForMetadata` to `true` to require an API key for these too.
+¹ Open so start scripts can check that MetaXtract is running; without a session it only returns `{ "status": "online" }`.
+
+Sign-in endpoints: `GET /api/auth/session`, `POST /api/auth/setup` (first account only), `POST /api/auth/login`,
+`POST /api/auth/logout`, `POST /api/auth/password` (own password). User management (Manage users):
+`GET/POST /api/users`, `DELETE /api/users/{userName}`, `POST /api/users/{userName}/password`.
 
 The GET endpoints only read the generated files and never connect to the database. File names are
 looked up in `database.json`, never built from the URL.
@@ -175,9 +203,8 @@ looked up in `database.json`, never built from the URL.
 | `Sanitization` | `MaskingKey` | random per process | **Secret.** HMAC key for mask tokens. Set it so tokens stay the same between runs. |
 | | `ExcludeColumns` / `MaskColumns` / `AllowColumns` | `[]` | Patterns such as `dbo.Users.Notes`, `*.Comment*`, or a bare column name |
 | | `ScrubFreeText` | `true` | Redacts emails, phone numbers, cards, national IDs, IPs, tokens and `password=` values found inside text |
-| `Security` | `ApiKeys[]` | `[]` | `{ Name, Key or KeySha256, Roles[] }`. **Secret.** With no keys, protected endpoints deny every request. |
-
-To store only a hash of the key, set `KeySha256` (hex SHA-256 of the key) instead of `Key`.
+| `Security` | `UsersFile` | `users.json` | Accounts file, created by the app. Relative to the folder MetaXtract runs from. Back it up. |
+| | `SessionHours` | `8` | Sign-in ends after this many hours without activity |
 
 **Connection note:** if TCP/IP is disabled on the local SQL Server instance, each cold start waits about
 10 s for the TCP attempt to time out. Either enable TCP/IP in SQL Server Configuration Manager or use

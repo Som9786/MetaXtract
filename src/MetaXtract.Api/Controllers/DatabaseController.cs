@@ -26,15 +26,22 @@ public sealed class DatabaseController(
     IOptions<DocumentationOptions> documentationOptions,
     IOptionsMonitor<SecurityOptions> securityOptions,
     IAuthorizationService authorization,
+    UserStore users,
     ILogger<DatabaseController> logger) : ControllerBase
 {
     /// <summary>Backend status: configured target, output folder, whether a run is in progress, last run summary.</summary>
-    /// <remarks>Does not connect to the database.</remarks>
+    /// <remarks>
+    /// Does not connect to the database. Open to everyone so start scripts can wait for the backend, but
+    /// without a session it only reports that the backend is online.
+    /// </remarks>
     [HttpGet("status")]
-    [Authorize(Policy = AuthPolicies.ReadMetadata)]
+    [AllowAnonymous]
     [ProducesResponseType(StatusCodes.Status200OK)]
     public async Task<IActionResult> Status(CancellationToken ct)
     {
+        if (User.Identity?.IsAuthenticated != true)
+            return Ok(new { status = "online" });
+
         var options = databaseOptions.Value;
         var connection = ConnectionDescription.Describe(options);
         var index = await store.ReadIndexAsync(ct);
@@ -46,7 +53,6 @@ public sealed class DatabaseController(
             database = connection.Database,
             outputDirectory = store.DirectoryPath,
             isGenerating = generator.IsRunning,
-            apiKeyConfigured = securityOptions.CurrentValue.ApiKeys.Count > 0,
             hasGeneratedFiles = index is not null,
             generatedAtUtc = index?.Meta?.GeneratedAtUtc,
             generationRunId = index?.Meta?.GenerationRunId,
@@ -93,7 +99,7 @@ public sealed class DatabaseController(
                 maskColumns = sanitization.MaskColumns.Count,
                 allowColumns = sanitization.AllowColumns.Count,
             },
-            security = new { apiKeyCount = security.ApiKeys.Count, security.RequireAuthForMetadata },
+            security = new { userCount = users.List().Count, security.SessionHours },
             outputDirectory = store.DirectoryPath,
         });
     }
@@ -173,7 +179,7 @@ public sealed class DatabaseController(
     private async Task<bool> CanReadDataAsync() => (await authorization.AuthorizeAsync(User, AuthPolicies.ReadData)).Succeeded;
 
     private ObjectResult DataReaderRequired() => Problem(
-        "Sample-data files require an API key with the MetaXtract.DataReader role.",
+        "Your account is not allowed to view sample data. Ask someone who manages users to allow it.",
         statusCode: StatusCodes.Status403Forbidden, title: "Data reader role required");
 
     /// <summary>Reads the database (read-only) and regenerates all JSON files.</summary>
