@@ -85,4 +85,4 @@ $sizeMb = [math]::Round(((Get-ChildItem $output -Recurse -File | Measure-Object 
 Write-Host ''
 Write-Host "Package ready: $output ($sizeMb MB)" -ForegroundColor Green
 if (-not $NoZip) { Write-Host "Zip:           $zip ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB)" -ForegroundColor Green }
-Write-Host 'Next: copy it to the VDI, edit appsettings.Production.json, run Start.bat. See README-VDI.md.'
+Write-Host 'Next: copy it to the VDI, edit appsettings.json, run Start.bat. See README-VDI.md.'

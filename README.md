@@ -49,15 +49,14 @@ Double-click **`Publish.bat`**, or run `.\Publish.ps1`. It:
 2. publishes the backend in **Release** as a single self-contained `MetaXtract.Api.exe` for `win-x64`
    (the .NET runtime and all DLLs are inside it);
 3. adds the run-only `Start`/`Stop` scripts and `README-VDI.md` from `deploy/`, plus an empty
-   `docs\db` folder (`appsettings.Production.json` comes from `src/MetaXtract.Api`);
+   `docs\db` folder;
 4. zips everything.
 
 Output: `publish\MetaXtract\` (about 106 MB) and `publish\MetaXtract.zip` (about 45 MB):
 
 ```text
 MetaXtract.Api.exe            the app
-appsettings.json              defaults (do not edit)
-appsettings.Production.json   settings for this machine (edit this one)
+appsettings.json              settings for this machine (the only file to edit)
 Start.bat / Start.ps1         start and open the browser
 Stop.bat  / Stop.ps1          stop
 README-VDI.md                 setup steps
@@ -76,7 +75,7 @@ Each run replaces `publish\MetaXtract\`. Edit settings on the target machine, no
 ### 2. Copy and configure (on the VDI)
 
 1. Copy `MetaXtract.zip` to the VDI and extract it, for example to `C:\Tools\MetaXtract`.
-2. Edit `appsettings.Production.json` in that folder:
+2. Edit `appsettings.json` in that folder:
    - **`Server=`** in `Database:ConnectionStrings:SqlServer`: the SQL Server the VDI should read from.
      `localhost` only works if SQL Server runs on the VDI.
    - **`Security:ApiKeys`**: add a key with the `MetaXtract.Generator` role. Store only its SHA-256 hash
@@ -103,12 +102,12 @@ is `metaxtract.log`.
 How the package differs from the development setup:
 
 - It runs in the **Production** environment, so user-secrets are not used. Keys come from
-  `appsettings.Production.json` or environment variables.
+  `appsettings.json` or environment variables.
 - Swagger (`/swagger`) is not available.
 - `Stop.bat` / `Stop.ps1` stop whatever listens on the port, so other copies are not affected.
 
-To update the VDI, run `Publish.bat` again and copy the new files over the old folder. Keep your
-edited `appsettings.Production.json` and the `docs\db` folder.
+To update the VDI, run `Publish.bat` again and copy the new files over the old folder, **except
+`appsettings.json`**: keep your edited copy (back it up first) and the `docs\db` folder.
 
 ## Run
 
@@ -157,7 +156,7 @@ looked up in `database.json`, never built from the URL.
 | | `Username`, `Password` | – | Merged into the connection string at runtime. Use user-secrets or env vars (`Database__Password`). |
 | | `IncludeSchemas` / `ExcludeSchemas` | all | |
 | | `ExactRowCounts` | `false` | `COUNT_BIG(*)` instead of catalog counts |
-| `Documentation` | `OutputDirectory` | `../../docs/db` | Relative to the project folder |
+| `Documentation` | `OutputDirectory` | `docs/db` | Relative to the folder MetaXtract runs from; `appsettings.Development.json` sets `../../docs/db` (the repository's `docs/db`) |
 | | `IncludeModuleDefinitions` | `true` | Trigger source code in table JSON |
 | | `RemoveStaleFiles` | `true` | Deletes files of dropped tables, only after a fully successful run |
 | `Sampling` | `MaxRowsPerTable` | `100` | |

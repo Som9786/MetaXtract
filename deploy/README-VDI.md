@@ -6,7 +6,7 @@ This folder is a ready-to-run build. You do not need the source code, the .NET S
 
 ## 1. Configure (once)
 
-Open `appsettings.Production.json` in a text editor:
+Open `appsettings.json` in a text editor:
 
 1. **Database:** set `Server=` in `Database:ConnectionStrings:SqlServer` to the SQL Server this VDI
    should read from. `localhost` only works if SQL Server runs on the VDI itself.
@@ -52,6 +52,6 @@ Generated files go to `docs\db` in this folder. The server log is `metaxtract.lo
 |---|---|
 | "Backend is not reachable" or start times out | Read `metaxtract.log`. |
 | Generate fails with "API key missing or invalid" | Check `KeySha256` is the hash of exactly the key you typed. |
-| "No API keys are configured" warning | `Security:ApiKeys` is empty in `appsettings.Production.json`. |
+| "No API keys are configured" warning | `Security:ApiKeys` is empty in `appsettings.json`. |
 | Generate returns "Database extraction failed" | Check `Server=`, network access and your database permissions. Existing files are kept. |
 | First generation takes 10–15 seconds | SQL Server has TCP/IP disabled or is slow to reach; later runs are faster. |
