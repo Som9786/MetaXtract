@@ -1,0 +1,65 @@
+# ---------------------------------------------------------------------------
+# .NET build output
+# ---------------------------------------------------------------------------
+bin/
+obj/
+TestResults/
+*.user
+*.suo
+*.tmp
+coverage/
+*.coverage
+*.coveragexml
+
+# ---------------------------------------------------------------------------
+# Node / Vite (src/metaxtract-ui)
+# ---------------------------------------------------------------------------
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# UI build output, served by the API; recreated by Start.bat / Publish.bat
+src/MetaXtract.Api/wwwroot/
+
+# ---------------------------------------------------------------------------
+# Packages and logs created by the scripts
+# ---------------------------------------------------------------------------
+publish/
+*.log
+
+# ---------------------------------------------------------------------------
+# Secrets and machine-specific settings
+# (API keys and the masking key belong in user-secrets or environment variables)
+# ---------------------------------------------------------------------------
+appsettings.*.local.json
+src/MetaXtract.Api/appsettings.Production.json
+secrets.json
+.env
+.env.*
+*.pfx
+*.p12
+*.key
+
+# ---------------------------------------------------------------------------
+# Editors, AI tools and OS files
+# ---------------------------------------------------------------------------
+.vs/
+.vscode/
+.idea/
+*.swp
+.claude/settings.local.json
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---------------------------------------------------------------------------
+# Generated database documentation is client-specific (schemas, masked sample
+# rows, server name, AI-written Markdown): generate it per client, never commit.
+# The reusable AI documentation prompt is kept.
+# ---------------------------------------------------------------------------
+docs/db/*
+!docs/db/documentation-prompt.md

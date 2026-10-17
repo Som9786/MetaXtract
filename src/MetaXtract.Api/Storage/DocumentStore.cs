@@ -1,0 +1,172 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.Extensions.Options;
+using MetaXtract.Api.Configuration;
+using MetaXtract.Api.Documentation;
+
+namespace MetaXtract.Api.Storage;
+
+public static class JsonDefaults
+{
+    public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        Converters = { new JsonStringEnumConverter() },
+    };
+}
+
+/// <summary>
+/// Local JSON file store for generated documents. Writes are atomic (temp file + rename), so a
+/// failed or interrupted generation never leaves a half-written file behind.
+/// </summary>
+public sealed class DocumentStore
+{
+    public const string DatabaseFileName = "database.json";
+
+    private static readonly char[] InvalidFileNameChars =
+        [.. Path.GetInvalidFileNameChars(), '<', '>', ':', '"', '/', '\\', '|', '?', '*'];
+
+    private readonly ILogger<DocumentStore> _logger;
+    private (DateTime LastWriteUtc, DatabaseIndex Index)? _indexCache;
+
+    public DocumentStore(IOptions<DocumentationOptions> options, IHostEnvironment environment, ILogger<DocumentStore> logger)
+    {
+        _logger = logger;
+        DirectoryPath = Path.GetFullPath(Path.Combine(environment.ContentRootPath, options.Value.OutputDirectory));
+    }
+
+    public string DirectoryPath { get; }
+
+    public static string SchemaFileName(string schema, string table) => $"{Safe(schema)}.{Safe(table)}.json";
+    public static string DataFileName(string schema, string table) => $"{Safe(schema)}.{Safe(table)}.data.json";
+
+    private static string Safe(string name)
+    {
+        var chars = name.Select(ch => InvalidFileNameChars.Contains(ch) || char.IsControl(ch) ? '_' : ch).ToArray();
+        return new string(chars).TrimEnd('.', ' ');
+    }
+
+    public async Task WriteAsync<T>(string fileName, T document, CancellationToken ct)
+    {
+        var target = ResolvePath(fileName);
+        Directory.CreateDirectory(DirectoryPath);
+        var temp = Path.Combine(DirectoryPath, $".{fileName}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            await using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true))
+                await JsonSerializer.SerializeAsync(stream, document, JsonDefaults.Options, ct);
+            File.Move(temp, target, overwrite: true);
+        }
+        catch
+        {
+            TryDelete(temp);
+            throw;
+        }
+    }
+
+    /// <summary>Full path of an existing generated file, or null. Only plain file names inside the output folder are accepted.</summary>
+    public string? GetExistingPath(string fileName)
+    {
+        var path = ResolvePath(fileName);
+        return File.Exists(path) ? path : null;
+    }
+
+    public bool Exists(string fileName) => GetExistingPath(fileName) is not null;
+
+    public void Delete(string fileName)
+    {
+        var path = ResolvePath(fileName);
+        if (File.Exists(path))
+        {
+            File.Delete(path);
+            _logger.LogInformation("Removed stale file {File}", fileName);
+        }
+    }
+
+    /// <summary>Lists generated files (relative paths with '/'), skipping in-progress temp files.</summary>
+    public IReadOnlyList<GeneratedFileInfo> ListFiles()
+    {
+        if (!Directory.Exists(DirectoryPath))
+            return [];
+        return new DirectoryInfo(DirectoryPath).EnumerateFiles("*", SearchOption.AllDirectories)
+            .Where(f => !f.Name.StartsWith('.'))
+            .Select(f =>
+            {
+                var relative = Path.GetRelativePath(DirectoryPath, f.FullName).Replace('\\', '/');
+                var kind = relative == DatabaseFileName ? "database"
+                    : f.Name.EndsWith(".data.json", StringComparison.OrdinalIgnoreCase) ? "tableData"
+                    : f.Extension.Equals(".json", StringComparison.OrdinalIgnoreCase) ? "tableSchema"
+                    : f.Extension.Equals(".md", StringComparison.OrdinalIgnoreCase) ? "markdown"
+                    : "other";
+                return new GeneratedFileInfo(relative, kind, f.Length, f.LastWriteTimeUtc);
+            })
+            .OrderBy(f => f.Kind == "database" ? 0 : f.Kind == "markdown" ? 2 : 1)
+            .ThenBy(f => f.Path, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>Reads the table index from database.json (cached until the file changes).</summary>
+    public async Task<DatabaseIndex?> ReadIndexAsync(CancellationToken ct)
+    {
+        var path = GetExistingPath(DatabaseFileName);
+        if (path is null)
+            return null;
+
+        var lastWrite = File.GetLastWriteTimeUtc(path);
+        if (_indexCache is { } cached && cached.LastWriteUtc == lastWrite)
+            return cached.Index;
+
+        try
+        {
+            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, useAsync: true);
+            var index = await JsonSerializer.DeserializeAsync<DatabaseIndex>(stream, JsonDefaults.Options, ct)
+                        ?? throw new JsonException("database.json is empty");
+            _indexCache = (lastWrite, index);
+            return index;
+        }
+        catch (JsonException ex)
+        {
+            _logger.LogError(ex, "database.json is not valid JSON");
+            return null;
+        }
+    }
+
+    private string ResolvePath(string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName) || fileName.IndexOfAny(['/', '\\']) >= 0 || fileName.Contains(".."))
+            throw new ArgumentException($"Invalid document file name '{fileName}'.", nameof(fileName));
+        var full = Path.GetFullPath(Path.Combine(DirectoryPath, fileName));
+        if (!full.StartsWith(DirectoryPath, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException($"Invalid document file name '{fileName}'.", nameof(fileName));
+        return full;
+    }
+
+    private void TryDelete(string path)
+    {
+        try { if (File.Exists(path)) File.Delete(path); }
+        catch (IOException ex) { _logger.LogWarning(ex, "Could not delete temp file {Path}", path); }
+    }
+}
+
+/// <summary>Subset of database.json needed to serve the read endpoints.</summary>
+public sealed class DatabaseIndex
+{
+    public IndexMeta? Meta { get; init; }
+    public List<TableEntry> Tables { get; init; } = [];
+    /// <summary>The "generation" block of database.json (last run summary), passed through as-is.</summary>
+    public JsonElement? Generation { get; init; }
+
+    public TableEntry? Find(string schema, string table) =>
+        Tables.FirstOrDefault(t => string.Equals(t.Schema, schema, StringComparison.OrdinalIgnoreCase)
+                                   && string.Equals(t.Name, table, StringComparison.OrdinalIgnoreCase));
+}
+
+public sealed record GeneratedFileInfo(string Path, string Kind, long SizeBytes, DateTime LastModifiedUtc);
+
+public sealed class IndexMeta
+{
+    public DateTime GeneratedAtUtc { get; init; }
+    public string? GenerationRunId { get; init; }
+}

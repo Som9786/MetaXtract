@@ -1,0 +1,245 @@
+# MetaXtract
+
+**Database Metadata & Snapshot Generator** · *Extract. Understand. Document.*
+
+MetaXtract is a small ASP.NET Core 9 Web API with a React UI. It reads a database **read-only** and
+writes sanitized, AI-ready JSON files to `docs/db/`. An AI model can later use these files to write
+Markdown documentation and Mermaid ER diagrams without reconnecting to the database.
+
+```
+MetaXtract.sln
+src/MetaXtract.Api/          Web API (also serves the UI from wwwroot/)
+src/metaxtract-ui/           MetaXtract UI (React + Vite)
+tests/MetaXtract.Api.Tests/  xUnit tests (sanitizer, classifier, read-only guard, catalog queries)
+docs/db/                     Generated output
+Start.bat / Stop.bat         Launch / stop MetaXtract (batch)
+Start.ps1 / Stop.ps1         Launch / stop MetaXtract (PowerShell, same behaviour)
+Publish.bat / Publish.ps1    Build a ready-to-run package for another machine (e.g. a VDI)
+deploy/                      Scripts, settings template and instructions copied into that package
+```
+
+## MetaXtract UI
+
+Double-click **`Start.bat`**. It builds the UI the first time (requires Node.js and npm), builds and
+starts the backend as one process on http://localhost:5277, waits until it responds, and opens the
+browser. Server output goes to `backend.log`. **`Stop.bat`** stops it.
+
+- `Start.bat rebuild` rebuilds the UI after changes in `src/metaxtract-ui`.
+- PowerShell alternative: `.\Start.ps1` (options `-Rebuild`, `-NoBrowser`, `-Port`) and `.\Stop.ps1`.
+  Either pair can stop an instance started by the other. If scripts are blocked by the execution
+  policy, run `powershell -ExecutionPolicy Bypass -File .\Start.ps1` or use the `.bat` files, which
+  are not affected by the policy.
+- The page shows backend status, the configured provider, server and database, the output directory,
+  a Generate/Regenerate button, the result of the last run (counts, errors, warnings) and the
+  generated files.
+- Generating requires an API key with the `DbDocs.Generator` role (see [Run](#run)). Enter it in the
+  page; it is kept only for the browser session.
+- UI development: run the backend, then `npm run dev` in `src/metaxtract-ui`
+  (http://localhost:5178, `/api` is proxied to port 5277).
+
+## Deploy to a VDI (or any other Windows machine)
+
+The target machine does not need the source code, the .NET SDK or Node.js.
+
+### 1. Build the package (on your development machine)
+
+Double-click **`Publish.bat`**, or run `.\Publish.ps1`. It:
+
+1. builds the UI into `src/MetaXtract.Api/wwwroot`;
+2. publishes the backend in **Release**, self-contained for `win-x64` (the .NET runtime is included);
+3. adds the run-only `Start`/`Stop` scripts, `appsettings.Production.json` and `README-VDI.md` from
+   `deploy/`, plus an empty `docs\db` folder;
+4. zips everything.
+
+Output: `publish\MetaXtract\` (about 115 MB) and `publish\MetaXtract.zip` (about 50 MB).
+
+| Option | Effect |
+|---|---|
+| `-FrameworkDependent` | Much smaller package; the target needs the ASP.NET Core 9 runtime installed |
+| `-IncludeDocs` | Copies the current `docs\db` files into the package |
+| `-NoZip` | Skips the zip |
+
+Each run replaces `publish\MetaXtract\`. Edit settings on the target machine, not in that folder.
+
+### 2. Copy and configure (on the VDI)
+
+1. Copy `MetaXtract.zip` to the VDI and extract it, for example to `C:\Tools\MetaXtract`.
+2. Edit `appsettings.Production.json` in that folder:
+   - **`Server=`** in `Database:ConnectionStrings:SqlServer`: the SQL Server the VDI should read from.
+     `localhost` only works if SQL Server runs on the VDI.
+   - **`Security:ApiKeys`**: add a key with the `DbDocs.Generator` role. Store only its SHA-256 hash
+     (`KeySha256`). `README-VDI.md` in the package has the PowerShell command to compute it.
+3. Optional but recommended: set the masking key as a user environment variable so mask tokens stay
+   stable between runs (use the same value as on your development machine for identical tokens):
+   ```powershell
+   [Environment]::SetEnvironmentVariable('Sanitization__MaskingKey', '<secret>', 'User')
+   ```
+4. Make sure your VDI Windows account can read the database (`db_datareader` and `VIEW DEFINITION`)
+   and that the VDI can reach the SQL Server over the network.
+
+### 3. Run (on the VDI)
+
+| Batch (double-click) | PowerShell |
+|---|---|
+| `Start.bat` | `.\Start.ps1` (if blocked: `powershell -ExecutionPolicy Bypass -File .\Start.ps1`) |
+| `Stop.bat` | `.\Stop.ps1` |
+
+MetaXtract opens at http://localhost:5277. Set `METAXTRACT_PORT` (or `.\Start.ps1 -Port 5300`) to use
+another port. Generated files are written to `docs\db` inside the package folder, and the server log
+is `metaxtract.log`.
+
+How the package differs from the development setup:
+
+- It runs in the **Production** environment, so user-secrets are not used. Keys come from
+  `appsettings.Production.json` or environment variables.
+- Swagger (`/swagger`) is not available.
+- `Stop.bat` / `Stop.ps1` stop whatever listens on the port, so other copies are not affected.
+
+To update the VDI, run `Publish.bat` again and copy the new files over the old folder. Keep your
+edited `appsettings.Production.json` and the `docs\db` folder.
+
+## Run
+
+```powershell
+cd src/MetaXtract.Api
+dotnet user-secrets set "Security:ApiKeys:0:Name"    "local-admin"
+dotnet user-secrets set "Security:ApiKeys:0:Key"     "<a long random key>"
+dotnet user-secrets set "Security:ApiKeys:0:Roles:0" "DbDocs.Generator"
+dotnet user-secrets set "Security:ApiKeys:0:Roles:1" "DbDocs.DataReader"
+dotnet user-secrets set "Sanitization:MaskingKey"    "<another long random key>"
+dotnet run --launch-profile http
+```
+
+Swagger UI (Development only): http://localhost:5277/swagger
+
+```powershell
+$h = @{ 'X-API-Key' = '<your key>' }
+Invoke-RestMethod http://localhost:5277/api/database/generate -Method Post -Headers $h
+Invoke-RestMethod http://localhost:5277/api/database/tables
+Invoke-RestMethod http://localhost:5277/api/database/tables/dbo/Orders/data -Headers $h
+```
+
+## Endpoints
+
+| Method | Route | Auth | Returns |
+|---|---|---|---|
+| POST | `/api/database/generate` | role `DbDocs.Generator` | Run summary. `409` if a run is already in progress, `503` if the catalog could not be read (existing files are kept). |
+| GET | `/api/database/status` | none by default ¹ | Configured target, output directory, whether a run is in progress, last run summary (no database connection) |
+| GET | `/api/database/files` | none by default ¹ | Files in the output directory |
+| GET | `/api/database/overview` | none by default ¹ | `database.json` |
+| GET | `/api/database/tables?schema=` | none by default ¹ | Table index from `database.json` |
+| GET | `/api/database/tables/{schema}/{table}` | none by default ¹ | `{schema}.{table}.json` |
+| GET | `/api/database/tables/{schema}/{table}/data` | role `DbDocs.DataReader` | `{schema}.{table}.data.json` |
+
+¹ Set `Security:RequireAuthForMetadata` to `true` to require an API key for these too.
+
+The GET endpoints only read the generated files and never connect to the database. File names are
+looked up in `database.json`, never built from the URL.
+
+## Configuration (`appsettings.json`)
+
+| Section | Key | Default | Notes |
+|---|---|---|---|
+| `Database` | `Provider` | `SqlServer` | `SqlServer` or `PostgreSql` |
+| | `ConnectionStrings:{Provider}` | localhost / `SEH_Intelligence_Demo`, Windows auth | Do not put passwords here |
+| | `Username`, `Password` | – | Merged into the connection string at runtime. Use user-secrets or env vars (`Database__Password`). |
+| | `IncludeSchemas` / `ExcludeSchemas` | all | |
+| | `ExactRowCounts` | `false` | `COUNT_BIG(*)` instead of catalog counts |
+| `Documentation` | `OutputDirectory` | `../../docs/db` | Relative to the project folder |
+| | `IncludeModuleDefinitions` | `true` | Trigger source code in table JSON |
+| | `RemoveStaleFiles` | `true` | Deletes files of dropped tables, only after a fully successful run |
+| `Sampling` | `MaxRowsPerTable` | `100` | |
+| | `MaxStringLength` | `500` | Longer values are truncated |
+| | `FullProfileMaxRows` | `1000000` | Above this, statistics come from the sample only |
+| `Sanitization` | `MaskingKey` | random per process | **Secret.** HMAC key for mask tokens. Set it so tokens stay the same between runs. |
+| | `ExcludeColumns` / `MaskColumns` / `AllowColumns` | `[]` | Patterns such as `dbo.Users.Notes`, `*.Comment*`, or a bare column name |
+| | `ScrubFreeText` | `true` | Redacts emails, phone numbers, cards, national IDs, IPs, tokens and `password=` values found inside text |
+| `Security` | `ApiKeys[]` | `[]` | `{ Name, Key or KeySha256, Roles[] }`. **Secret.** With no keys, protected endpoints deny every request. |
+
+To store only a hash of the key, set `KeySha256` (hex SHA-256 of the key) instead of `Key`.
+
+**Connection note:** if TCP/IP is disabled on the local SQL Server instance, each cold start waits about
+10 s for the TCP attempt to time out. Either enable TCP/IP in SQL Server Configuration Manager or use
+`Server=lpc:localhost` (shared memory).
+
+## Read-only guarantees
+
+1. Every statement is a fixed `SELECT` against catalog views or a sample/aggregate query on a quoted
+   table name. Values are passed as parameters.
+2. `ReadOnlySqlGuard` rejects anything that is not one `SELECT`/`WITH` statement, or that contains
+   DML/DDL/EXEC keywords.
+3. Each unit of work runs in a transaction that is **always rolled back**.
+4. SQL Server: `ApplicationIntent=ReadOnly`. PostgreSQL: `default_transaction_read_only=on`
+   (enforced by the server).
+5. **Recommended:** connect with a login that has read access only:
+   ```sql
+   -- SQL Server (Windows login or service account)
+   CREATE USER [DOMAIN\svc-seh-docs] FOR LOGIN [DOMAIN\svc-seh-docs];
+   ALTER ROLE db_datareader ADD MEMBER [DOMAIN\svc-seh-docs];
+   GRANT VIEW DEFINITION TO [DOMAIN\svc-seh-docs];   -- trigger/check/computed definitions
+   ```
+
+## Sanitization
+
+Each column is classified in this order: configuration patterns, then SQL Server data classification
+(`sys.sensitivity_classifications`), then column-name heuristics.
+
+| Category | Handling |
+|---|---|
+| Credentials (password, hash/salt, token, API key, secret, PIN, ...) | **Excluded**: never read from the database. Cannot be overridden by `AllowColumns`. |
+| PII (names, email, phone, address, date of birth, government IDs, financial accounts, IP/device, location) | **Masked** as `[MASKED:<Category>:<hmac>]`. Equal values give equal tokens; nulls stay null. |
+| Binary | Summarized as `[BINARY:n bytes]` (only the length is read). |
+| Everything else | Included. Strings are scrubbed for embedded PII and secrets, then truncated. |
+
+For masked columns, the profile reports only null and distinct counts (no min/max or lengths). The
+heuristics err on the side of masking. Use `AllowColumns` for false positives and `MaskColumns` /
+`ExcludeColumns` for anything they miss.
+
+## Sampling
+
+| Strategy | When |
+|---|---|
+| `RecentByDateColumn` | A date column exists (modified, then created, then business dates; birth/expiry/due dates are skipped), ordered descending with the key as tie-break |
+| `RecentByRowVersion` | Has a rowversion column |
+| `RecentByIdentityKey` | Single-column identity key, descending |
+| `EvenlySpacedByKey` | Other keyed tables larger than the limit: every n-th row by key |
+| `OrderedByKey` / `OrderedByAllColumns` | Deterministic fallbacks |
+| `Unordered` | No comparable columns (flagged `deterministic: false`) |
+
+## Output format
+
+All files share a `meta` header (`schemaVersion`, `documentType`, `generationRunId`, `source`,
+`provenance`, `relatedFiles`). Provenance is labelled throughout:
+
+- **confirmed**: plain fields read from the catalog. `description` holds only stored descriptions
+  (`MS_Description` / PostgreSQL comments), with `descriptionSource`.
+- **derived**: `derived`/`summary`/`sampling`/`profile`/`sensitivity` blocks. These are deterministic
+  generator output (statistics, relationship cardinality, ready-made Mermaid lines such as
+  `dbo_Customers ||--o{ dbo_Orders : "FK_Orders_Customers"`).
+- **aiInferred**: `aiAnnotations` placeholders, always empty here.
+
+`database.json` also includes an `aiGuidance` block that explains these conventions to the model
+that reads the files.
+
+| File | Main sections |
+|---|---|
+| `database.json` | `database`, `summary`, `schemas`, `tables` (file names, data file status), `relationships`, `programmableObjects`, `generation` (settings, warnings, errors), `aiGuidance`, `aiAnnotations` |
+| `{schema}.{table}.json` | `table`, `columns`, `primaryKey`, `uniqueConstraints`, `foreignKeys`, `referencedBy`, `indexes`, `checkConstraints`, `defaultConstraints`, `triggers`, `dependencies.usedBy`, `derived`, `aiAnnotations` |
+| `{schema}.{table}.data.json` | `table`, `sampling`, `sanitization` (per-column action, truncation and redaction counts), `profile` (full-table and sample statistics, top values), `rows` |
+
+## Failure behaviour
+
+- Catalog read fails: nothing is written, the endpoint returns `503`, and existing files remain valid
+  and are still served.
+- Sampling one table fails: its previous data file is kept (`dataFileStatus: "retainedPrevious"`) and
+  the error is recorded in `database.json` under `generation.errors`.
+- Every file is written to a temp file and then renamed, so a reader never sees a half-written file.
+
+## Provider support
+
+- **SQL Server 2016+ / Azure SQL**: tested against `SEH_Intelligence_Demo` on SQL Server 2022.
+- **PostgreSQL 12+**: implemented on `pg_catalog`. Its catalog queries are unit-tested against the
+  read-only guard but have not yet been run against a live server.
+
+To add a provider, subclass `RelationalDatabaseProvider` (connection, quoting, sample/aggregate SQL,
+catalog read) and register it in `DatabaseProviderFactory`.

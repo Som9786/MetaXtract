@@ -1,0 +1,518 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Text.Json;
+using Microsoft.Extensions.Options;
+using MetaXtract.Api.Configuration;
+using MetaXtract.Api.Database;
+using MetaXtract.Api.Sanitization;
+using MetaXtract.Api.Storage;
+
+namespace MetaXtract.Api.Documentation;
+
+public sealed class GenerationInProgressException() : Exception("A documentation generation run is already in progress.");
+
+public sealed class DatabaseExtractionException(string message, Exception inner) : Exception(message, inner);
+
+public sealed record GenerationResult(
+    string RunId,
+    string Status,
+    DateTime StartedAtUtc,
+    DateTime CompletedAtUtc,
+    long DurationMs,
+    string OutputDirectory,
+    int TableCount,
+    int SchemaFilesWritten,
+    int DataFilesWritten,
+    int DataFilesFailed,
+    IReadOnlyList<GenerationError> Errors,
+    IReadOnlyList<string> Warnings);
+
+/// <summary>
+/// Orchestrates one generation run: read the catalog, then write per-table schema and data files,
+/// then database.json. If the catalog cannot be read nothing is written, so existing files survive.
+/// </summary>
+public sealed class DocumentationGenerator(
+    IDatabaseProviderFactory providerFactory,
+    DocumentStore store,
+    SensitiveColumnClassifier classifier,
+    ValueSanitizer sanitizer,
+    IOptions<DatabaseOptions> databaseOptions,
+    IOptions<SamplingOptions> samplingOptions,
+    IOptions<DocumentationOptions> documentationOptions,
+    ILogger<DocumentationGenerator> logger)
+{
+    private static readonly GeneratorInfo Generator = new("SEH.Intelligence.DbDocs",
+        typeof(DocumentationGenerator).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "1.0.0");
+
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly SamplingOptions _sampling = samplingOptions.Value;
+
+    public bool IsRunning => _gate.CurrentCount == 0;
+
+    public async Task<GenerationResult> GenerateAsync(CancellationToken ct)
+    {
+        if (!await _gate.WaitAsync(0, ct))
+            throw new GenerationInProgressException();
+        try
+        {
+            return await RunAsync(ct);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task<GenerationResult> RunAsync(CancellationToken ct)
+    {
+        var started = DateTime.UtcNow;
+        var stopwatch = Stopwatch.StartNew();
+        var runId = $"{started:yyyyMMddTHHmmssZ}-{Guid.NewGuid().ToString("N")[..8]}";
+        var provider = providerFactory.Create();
+        logger.LogInformation("Generation {RunId} started using {Provider}", runId, provider.ProviderType);
+
+        CatalogSnapshot snapshot;
+        try
+        {
+            snapshot = await provider.ReadCatalogAsync(ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Catalog extraction failed for run {RunId}; existing files were left untouched", runId);
+            throw new DatabaseExtractionException(
+                $"Could not read the database catalog ({ex.GetType().Name}: {ex.Message}). Existing JSON files were preserved.", ex);
+        }
+
+        var previousIndex = await store.ReadIndexAsync(ct);
+        var tables = snapshot.Tables.Where(t => IncludeSchema(t.Schema)).ToList();
+        var tablesByName = snapshot.Tables.ToDictionary(t => t.FullName, StringComparer.OrdinalIgnoreCase);
+        var incoming = snapshot.Tables.SelectMany(t => t.ForeignKeys)
+            .ToLookup(fk => $"{fk.ReferencedSchema}.{fk.ReferencedTable}", StringComparer.OrdinalIgnoreCase);
+        var source = new SourceInfo(snapshot.Database.Provider, snapshot.Database.Server, snapshot.Database.Name, snapshot.Database.ProductVersion);
+        DocumentMeta Meta(string type, Dictionary<string, string> related) => new()
+        {
+            DocumentType = type,
+            GeneratedAtUtc = started,
+            GenerationRunId = runId,
+            Generator = Generator,
+            Source = source,
+            RelatedFiles = related,
+        };
+
+        var errors = new List<GenerationError>();
+        var warnings = new List<string>(snapshot.Warnings);
+        var tableEntries = new List<TableEntry>();
+        var sensitiveTotal = 0;
+        int schemaWritten = 0, dataWritten = 0, dataFailed = 0;
+
+        foreach (var table in tables)
+        {
+            ct.ThrowIfCancellationRequested();
+            var schemaFile = DocumentStore.SchemaFileName(table.Schema, table.Name);
+            var dataFile = DocumentStore.DataFileName(table.Schema, table.Name);
+            var related = new Dictionary<string, string>
+            {
+                ["database"] = DocumentStore.DatabaseFileName,
+                ["schema"] = schemaFile,
+                ["data"] = dataFile,
+            };
+            var sensitivity = table.Columns.ToDictionary(c => c.Name, c => classifier.Classify(table, c), StringComparer.OrdinalIgnoreCase);
+            sensitiveTotal += sensitivity.Values.Count(s => s.IsSensitive);
+
+            try
+            {
+                var doc = DocumentBuilder.BuildTable(Meta(DocumentTypes.Table, related), snapshot, table, tablesByName,
+                    incoming[table.FullName].ToList(), sensitivity);
+                await store.WriteAsync(schemaFile, doc, ct);
+                schemaWritten++;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "Writing schema file for {Table} failed", table.FullName);
+                errors.Add(new GenerationError(table.FullName, "schema", ex.Message, store.Exists(schemaFile)));
+            }
+
+            string dataStatus;
+            try
+            {
+                var dataDoc = await BuildDataDocumentAsync(provider, Meta(DocumentTypes.TableData, related), table, sensitivity, warnings, ct);
+                await store.WriteAsync(dataFile, dataDoc, ct);
+                dataWritten++;
+                dataStatus = "generated";
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                dataFailed++;
+                var retained = store.Exists(dataFile);
+                dataStatus = retained ? "retainedPrevious" : "failed";
+                logger.LogError(ex, "Sampling {Table} failed; previous data file retained: {Retained}", table.FullName, retained);
+                errors.Add(new GenerationError(table.FullName, "data", ex.Message, retained));
+            }
+
+            tableEntries.Add(new TableEntry
+            {
+                Schema = table.Schema,
+                Name = table.Name,
+                FullName = table.FullName,
+                MermaidEntity = DocumentBuilder.MermaidEntity(table.Schema, table.Name),
+                Description = table.Description,
+                RowCount = table.RowCount,
+                RowCountSource = table.RowCountSource,
+                ColumnCount = table.Columns.Count,
+                PrimaryKey = table.PrimaryKey?.Columns ?? [],
+                References = table.ForeignKeys.Select(f => $"{f.ReferencedSchema}.{f.ReferencedTable}").Distinct().Order().ToList(),
+                ReferencedBy = incoming[table.FullName].Select(f => $"{f.Schema}.{f.Table}").Distinct().Order().ToList(),
+                IndexCount = table.Indexes.Count,
+                CheckConstraintCount = table.CheckConstraints.Count,
+                TriggerCount = table.Triggers.Count,
+                DependentObjectCount = table.DependentObjects.Count,
+                SensitiveColumnCount = sensitivity.Values.Count(s => s.IsSensitive),
+                TemporalType = table.TemporalType,
+                Files = new TableFiles(schemaFile, dataFile),
+                DataFileStatus = dataStatus,
+            });
+        }
+
+        var completed = DateTime.UtcNow;
+        var status = errors.Count == 0 ? "Succeeded" : "CompletedWithErrors";
+        var databaseDoc = BuildDatabaseDocument(Meta(DocumentTypes.Database, new() { ["tableSchema"] = "{schema}.{table}.json", ["tableData"] = "{schema}.{table}.data.json" }),
+            snapshot, tables, tableEntries, sensitiveTotal, new GenerationInfo
+            {
+                StartedAtUtc = started,
+                CompletedAtUtc = completed,
+                DurationMs = stopwatch.ElapsedMilliseconds,
+                Status = status,
+                Settings = new Dictionary<string, object?>
+                {
+                    ["provider"] = provider.ProviderType.ToString(),
+                    ["maxRowsPerTable"] = _sampling.MaxRowsPerTable,
+                    ["maxStringLength"] = _sampling.MaxStringLength,
+                    ["fullProfileMaxRows"] = _sampling.FullProfileMaxRows,
+                    ["includeSchemas"] = databaseOptions.Value.IncludeSchemas,
+                    ["excludeSchemas"] = databaseOptions.Value.ExcludeSchemas,
+                    ["exactRowCounts"] = databaseOptions.Value.ExactRowCounts,
+                    ["maskTokensStableAcrossRuns"] = sanitizer.StableTokens,
+                    ["freeTextScrubbing"] = sanitizer.ScrubEnabled,
+                },
+                TableCount = tables.Count,
+                SchemaFilesWritten = schemaWritten,
+                DataFilesWritten = dataWritten,
+                DataFilesFailed = dataFailed,
+                Warnings = warnings,
+                Errors = errors,
+            });
+        await store.WriteAsync(DocumentStore.DatabaseFileName, databaseDoc, ct);
+
+        if (errors.Count == 0 && documentationOptions.Value.RemoveStaleFiles && previousIndex is not null)
+        {
+            var current = tableEntries.SelectMany(t => new[] { t.Files.Schema, t.Files.Data }).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var stale in previousIndex.Tables.SelectMany(t => new[] { t.Files.Schema, t.Files.Data }).Where(f => !current.Contains(f)))
+                store.Delete(stale);
+        }
+
+        logger.LogInformation("Generation {RunId} finished: {Status}, {Tables} tables, {Errors} errors in {Ms} ms",
+            runId, status, tables.Count, errors.Count, stopwatch.ElapsedMilliseconds);
+
+        return new GenerationResult(runId, status, started, completed, stopwatch.ElapsedMilliseconds, store.DirectoryPath,
+            tables.Count, schemaWritten, dataWritten, dataFailed, errors, warnings);
+    }
+
+    private bool IncludeSchema(string schema)
+    {
+        var o = databaseOptions.Value;
+        if (o.IncludeSchemas.Count > 0 && !o.IncludeSchemas.Contains(schema, StringComparer.OrdinalIgnoreCase))
+            return false;
+        return !o.ExcludeSchemas.Contains(schema, StringComparer.OrdinalIgnoreCase);
+    }
+
+    // ---------------- data file ----------------
+
+    private async Task<TableDataDocument> BuildDataDocumentAsync(IDatabaseProvider provider, DocumentMeta meta, TableInfo table,
+        IReadOnlyDictionary<string, ColumnSensitivity> sensitivity, List<string> warnings, CancellationToken ct)
+    {
+        var included = table.Columns.Where(c => sensitivity[c.Name].Action != ColumnAction.Exclude).ToList();
+        var (plan, planDescription) = SamplingPlanner.Create(table, sensitivity, _sampling);
+        var sample = await provider.ReadSampleAsync(table, plan, included, ct);
+
+        Dictionary<string, ColumnAggregate>? aggregates = null;
+        string? skippedReason = null;
+        if (table.RowCount > _sampling.FullProfileMaxRows)
+        {
+            skippedReason = $"Table has {table.RowCount:N0} rows, above Sampling:FullProfileMaxRows ({_sampling.FullProfileMaxRows:N0}); statistics are sample-based only.";
+        }
+        else
+        {
+            try
+            {
+                aggregates = await provider.ReadProfileAsync(table,
+                    included.Select(c => new ColumnRequest(c, sensitivity[c.Name].Action == ColumnAction.Include)).ToList(), ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Full-table profile for {Table} failed", table.FullName);
+                skippedReason = $"Full-table profiling failed: {ex.Message}";
+                warnings.Add($"{table.FullName}: full-table profile failed ({ex.Message})");
+            }
+        }
+
+        // Sanitize every value before it is placed in the document.
+        var maxLen = Math.Max(16, _sampling.MaxStringLength);
+        var truncated = new int[included.Count];
+        var redactions = new int[included.Count];
+        var rows = new List<Dictionary<string, object?>>(sample.Rows.Count);
+        var columnValues = included.Select(_ => new List<object?>(sample.Rows.Count)).ToArray();
+
+        foreach (var raw in sample.Rows)
+        {
+            var row = new Dictionary<string, object?>(included.Count);
+            for (var i = 0; i < included.Count; i++)
+            {
+                var value = SanitizeValue(included[i], sensitivity[included[i].Name], raw[i], maxLen, ref truncated[i], ref redactions[i]);
+                row[included[i].Name] = value;
+                columnValues[i].Add(value);
+            }
+            rows.Add(row);
+        }
+
+        var sanitizationColumns = table.Columns.Select(c =>
+        {
+            var s = sensitivity[c.Name];
+            var idx = included.IndexOf(c);
+            var action = s.Action switch
+            {
+                ColumnAction.Exclude => "excluded",
+                ColumnAction.Mask => "masked",
+                _ when c.Category == TypeCategory.Binary => "summarized",
+                _ => "included"
+            };
+            return new ColumnSanitization
+            {
+                Column = c.Name,
+                Action = action,
+                Category = s.Category.ToString(),
+                Source = s.Source,
+                Reason = s.Reason ?? (action == "summarized" ? "Binary content replaced by its size" : null),
+                ValuesTruncated = idx >= 0 ? truncated[idx] : 0,
+                Redactions = idx >= 0 ? redactions[idx] : 0,
+            };
+        }).ToList();
+
+        var profiles = included.Select((c, i) => new ColumnProfile
+        {
+            Column = c.Name,
+            TypeCategory = c.Category.ToString(),
+            FullTable = aggregates?.GetValueOrDefault(c.Name) is { } a ? ToFullProfile(a, table.RowCount, c, sensitivity[c.Name]) : null,
+            Sample = ToSampleProfile(c, sensitivity[c.Name], columnValues[i]),
+        }).ToList();
+
+        object? dateRange = null;
+        if (plan.DateColumn is { } dc && included.FindIndex(c => c.Name == dc) is var di and >= 0)
+        {
+            var values = columnValues[di].OfType<string>().Order(StringComparer.Ordinal).ToList();
+            if (values.Count > 0)
+                dateRange = new { column = dc, oldest = values[0], newest = values[^1] };
+        }
+
+        return new TableDataDocument
+        {
+            Meta = meta,
+            Table = new TableRef(table.Schema, table.Name, table.FullName, table.RowCount, table.RowCountSource),
+            Sampling = new SamplingSection
+            {
+                MaxRows = plan.MaxRows,
+                RowsReturned = rows.Count,
+                TableRowCount = table.RowCount,
+                CoveragePercent = table.RowCount > 0 ? Math.Round(100.0 * rows.Count / table.RowCount, 2) : null,
+                IsCompleteTable = plan.Strategy != SamplingStrategy.EvenlySpacedByKey && (rows.Count < plan.MaxRows || rows.Count >= table.RowCount),
+                Strategy = plan.Strategy.ToString(),
+                Description = planDescription,
+                OrderBy = plan.OrderBy.Select(o => new OrderEntry(o.Column, o.Descending ? "DESC" : "ASC")).ToList(),
+                DateColumn = plan.DateColumn,
+                SampleDateRange = dateRange,
+                Step = plan.Strategy == SamplingStrategy.EvenlySpacedByKey ? plan.Step : null,
+                Deterministic = plan.Deterministic,
+            },
+            Sanitization = new SanitizationSection
+            {
+                MaskTokensStableAcrossRuns = sanitizer.StableTokens,
+                FreeTextScrubbing = sanitizer.ScrubEnabled,
+                MaxStringLength = maxLen,
+                Columns = sanitizationColumns,
+            },
+            Profile = new ProfileSection
+            {
+                FullTableStatistics = aggregates is not null,
+                FullTableSkippedReason = skippedReason,
+                Columns = profiles,
+            },
+            Rows = rows,
+        };
+    }
+
+    private object? SanitizeValue(ColumnInfo column, ColumnSensitivity sensitivity, object? raw, int maxLen, ref int truncated, ref int redactions)
+    {
+        if (raw is null)
+            return null;
+        if (sensitivity.Action == ColumnAction.Mask)
+            return sanitizer.Mask(sensitivity.Category, raw);
+        if (column.Category == TypeCategory.Binary)
+            return $"[BINARY:{raw} bytes]";
+
+        var value = ValueSanitizer.Normalize(raw);
+        if (value is not string text || column.Category is TypeCategory.Date or TypeCategory.DateTime or TypeCategory.Time or TypeCategory.Guid or TypeCategory.RowVersion)
+            return value;
+
+        // Scrub before truncating so a cut-off value cannot leave a partial email/number behind.
+        text = sanitizer.Scrub(text, out var n);
+        redactions += n;
+        if (text.Length > maxLen)
+        {
+            text = text[..maxLen] + "â€¦[truncated]";
+            truncated++;
+        }
+        return text;
+    }
+
+    private static FullTableProfile ToFullProfile(ColumnAggregate a, long rowCount, ColumnInfo column, ColumnSensitivity s)
+    {
+        var nonNull = Math.Max(0, rowCount - a.NullCount);
+        var allowValues = s.Action == ColumnAction.Include;
+        return new FullTableProfile
+        {
+            NullCount = a.NullCount,
+            NullPercent = rowCount > 0 ? Math.Round(100.0 * a.NullCount / rowCount, 2) : 0,
+            DistinctCount = a.DistinctCount,
+            DistinctPercent = a.DistinctCount is { } d && nonNull > 0 ? Math.Round(100.0 * d / nonNull, 2) : null,
+            IsUnique = a.DistinctCount is { } u && nonNull > 0 ? u == nonNull : null,
+            Min = allowValues ? ValueSanitizer.Normalize(a.Min) : null,
+            Max = allowValues ? ValueSanitizer.Normalize(a.Max) : null,
+            MinLength = allowValues ? a.MinLength : null,
+            MaxLength = allowValues ? a.MaxLength : null,
+            AvgLength = allowValues ? a.AvgLength : null,
+        };
+    }
+
+    private SampleProfile ToSampleProfile(ColumnInfo column, ColumnSensitivity s, List<object?> values)
+    {
+        var nonNull = values.Where(v => v is not null).ToList();
+        var keys = nonNull.Select(v => JsonSerializer.Serialize(v, JsonDefaults.Options)).ToList();
+        var distinct = keys.Distinct().Count();
+        var strings = column.Category == TypeCategory.String && s.Action == ColumnAction.Include ? nonNull.OfType<string>().ToList() : [];
+
+        List<ValueCount>? top = null;
+        if (s.Action == ColumnAction.Include
+            && column.Category is TypeCategory.String or TypeCategory.Integer or TypeCategory.Boolean or TypeCategory.Decimal
+            && distinct > 0 && distinct <= _sampling.TopValuesMaxDistinct && distinct < nonNull.Count)
+        {
+            top = nonNull.GroupBy(v => JsonSerializer.Serialize(v, JsonDefaults.Options))
+                .Select(g => new ValueCount(g.First(), g.Count()))
+                .OrderByDescending(v => v.Count).ThenBy(v => Convert.ToString(v.Value))
+                .ToList();
+        }
+
+        return new SampleProfile
+        {
+            NonNullCount = nonNull.Count,
+            NullCount = values.Count - nonNull.Count,
+            DistinctCount = distinct,
+            MinLength = strings.Count > 0 ? strings.Min(x => x.Length) : null,
+            MaxLength = strings.Count > 0 ? strings.Max(x => x.Length) : null,
+            TopValues = top,
+        };
+    }
+
+    // ---------------- database.json ----------------
+
+    private static DatabaseDocument BuildDatabaseDocument(DocumentMeta meta, CatalogSnapshot snapshot, List<TableInfo> tables,
+        List<TableEntry> entries, int sensitiveTotal, GenerationInfo generation)
+    {
+        var included = tables.Select(t => t.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var byName = snapshot.Tables.ToDictionary(t => t.FullName, StringComparer.OrdinalIgnoreCase);
+        var foreignKeys = snapshot.Tables.SelectMany(t => t.ForeignKeys)
+            .Where(fk => included.Contains($"{fk.Schema}.{fk.Table}") || included.Contains($"{fk.ReferencedSchema}.{fk.ReferencedTable}"))
+            .ToList();
+        var related = foreignKeys.SelectMany(fk => new[] { $"{fk.Schema}.{fk.Table}", $"{fk.ReferencedSchema}.{fk.ReferencedTable}" })
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // Invert table dependencies so each module lists the tables it references.
+        var moduleTables = tables.SelectMany(t => t.DependentObjects.Select(d => (Module: $"{d.Schema}.{d.Name}", Table: t.FullName)))
+            .ToLookup(x => x.Module, x => x.Table, StringComparer.OrdinalIgnoreCase);
+        ModuleEntry Module(ModuleInfo m) => new()
+        {
+            Schema = m.Schema,
+            Name = m.Name,
+            Type = m.Type,
+            Description = m.Description,
+            CreateDate = m.CreateDate,
+            ModifyDate = m.ModifyDate,
+            ReferencedTables = moduleTables[$"{m.Schema}.{m.Name}"].Distinct().Order().ToList(),
+        };
+        var modules = snapshot.Modules.Where(m => tables.Count == snapshot.Tables.Count || included.Any(t => t.StartsWith(m.Schema + ".", StringComparison.OrdinalIgnoreCase))).ToList();
+
+        var d = snapshot.Database;
+        return new DatabaseDocument
+        {
+            Meta = meta,
+            Database = new DatabaseSection
+            {
+                Name = d.Name,
+                Provider = d.Provider,
+                Server = d.Server,
+                ProductVersion = d.ProductVersion,
+                Edition = d.Edition,
+                Collation = d.Collation,
+                CompatibilityLevel = d.CompatibilityLevel,
+                CreateDate = d.CreateDate,
+                Description = d.Description,
+                ExtendedProperties = d.ExtendedProperties,
+            },
+            Summary = new DatabaseSummary
+            {
+                SchemaCount = tables.Select(t => t.Schema).Distinct().Count(),
+                TableCount = tables.Count,
+                ColumnCount = tables.Sum(t => t.Columns.Count),
+                TotalRows = tables.Sum(t => t.RowCount),
+                RelationshipCount = foreignKeys.Count,
+                IndexCount = tables.Sum(t => t.Indexes.Count),
+                UniqueConstraintCount = tables.Sum(t => t.UniqueConstraints.Count),
+                CheckConstraintCount = tables.Sum(t => t.CheckConstraints.Count),
+                DefaultConstraintCount = tables.Sum(t => t.Columns.Count(c => c.DefaultDefinition is not null)),
+                TriggerCount = tables.Sum(t => t.Triggers.Count),
+                ViewCount = modules.Count(m => m.Type.Contains("VIEW")),
+                ProcedureCount = modules.Count(m => m.Type == "PROCEDURE"),
+                FunctionCount = modules.Count(m => m.Type.Contains("FUNCTION")),
+                TablesWithDescription = tables.Count(t => t.Description is not null),
+                ColumnsWithDescription = tables.Sum(t => t.Columns.Count(c => c.Description is not null)),
+                SensitiveColumnCount = sensitiveTotal,
+                TablesWithoutPrimaryKey = tables.Where(t => t.PrimaryKey is null).Select(t => t.FullName).ToList(),
+                TablesWithoutRelationships = tables.Where(t => !related.Contains(t.FullName)).Select(t => t.FullName).ToList(),
+                EmptyTables = tables.Where(t => t.RowCount == 0).Select(t => t.FullName).ToList(),
+                LargestTables = tables.OrderByDescending(t => t.RowCount).Take(10).Select(t => new TableSize(t.FullName, t.RowCount)).ToList(),
+                RootTables = entries.Where(e => e.References.All(r => r == e.FullName) && e.ReferencedBy.Any(r => r != e.FullName))
+                    .Select(e => e.FullName).ToList(),
+            },
+            Schemas = snapshot.Schemas
+                .Where(s => tables.Any(t => t.Schema == s.Name) || modules.Any(m => m.Schema == s.Name))
+                .Select(s => new SchemaEntry
+                {
+                    Name = s.Name,
+                    Owner = s.Owner,
+                    Description = s.Description,
+                    TableCount = tables.Count(t => t.Schema == s.Name),
+                    ViewCount = modules.Count(m => m.Schema == s.Name && m.Type.Contains("VIEW")),
+                    RoutineCount = modules.Count(m => m.Schema == s.Name && !m.Type.Contains("VIEW")),
+                    Tables = tables.Where(t => t.Schema == s.Name).Select(t => t.Name).ToList(),
+                }).ToList(),
+            Tables = entries,
+            Relationships = foreignKeys.Select(fk => DocumentBuilder.BuildRelationship(fk, byName.GetValueOrDefault($"{fk.Schema}.{fk.Table}"))).ToList(),
+            ProgrammableObjects = new ProgrammableObjects
+            {
+                Views = modules.Where(m => m.Type.Contains("VIEW")).Select(Module).ToList(),
+                Procedures = modules.Where(m => m.Type == "PROCEDURE").Select(Module).ToList(),
+                Functions = modules.Where(m => m.Type.Contains("FUNCTION")).Select(Module).ToList(),
+            },
+            Generation = generation,
+            AiGuidance = new AiGuidance(),
+        };
+    }
+}
