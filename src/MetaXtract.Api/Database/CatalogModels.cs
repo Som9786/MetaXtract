@@ -60,8 +60,14 @@ public sealed class TableInfo
     public string FullName => $"{Schema}.{Name}";
     public DateTime? CreateDate { get; init; }
     public DateTime? ModifyDate { get; init; }
+    /// <summary>Rows (0 when the size is unknown, see <see cref="RowCountKnown"/>).</summary>
     public long RowCount { get; set; }
     public string RowCountSource { get; set; } = "catalog";
+
+    /// <summary><see cref="RowCountSource"/> of a table whose size the catalog does not know (never analyzed).</summary>
+    public const string UnknownRowCountSource = "unknown:never-analyzed";
+
+    public bool RowCountKnown => RowCountSource != UnknownRowCountSource;
     public string? TemporalType { get; init; }
     public bool IsPartitioned { get; init; }
     public string? Description { get; set; }

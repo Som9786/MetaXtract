@@ -6,16 +6,20 @@ Copy the prompt below into your coding assistant, or ask it: **“Follow `AI-DOC
 
 Act as a Senior Database Analyst specializing in legacy database reverse engineering and business documentation.
 
-Analyze all existing JSON files in `data/extracted/` (the MetaXtract export) together and produce two sets of output. Perform the work and write the requested files; do not stop at a plan.
+Analyze all existing JSON files in `data/{database}/extracted/` (the MetaXtract export) together and produce two sets of output. Perform the work and write the requested files; do not stop at a plan.
+
+Each database has its own folder under `data/`. `{database}` stands for the folder of the database you were
+asked to document (Generate-Docs names it; with only one folder under `data/`, use that one). Read and write
+only that database's folders.
 
 1. **Markdown documentation** with every detail the inputs support, written so business users can understand it.
 2. **UI data files** (JSON) for the SEH_Intelligence_Platform UI, containing only facts about the database itself.
 
 ## Inputs
 
-- `data/extracted/database.json`: database overview, metadata and inventory.
-- `data/extracted/{schema}.{table}.json`: table schemas, columns, keys, constraints and relationships.
-- `data/extracted/{schema}.{table}.data.json`: sanitized sample rows, sampling metadata and profiles.
+- `data/{database}/extracted/database.json`: database overview, metadata and inventory.
+- `data/{database}/extracted/{schema}.{table}.json`: table schemas, columns, keys, constraints and relationships.
+- `data/{database}/extracted/{schema}.{table}.data.json`: sanitized sample rows, sampling metadata and profiles.
 
 Discover the actual schemas and tables from the files. Do not assume that every schema is `dbo`, that only Customers and Orders exist, or that previous documentation describes the current inputs correctly.
 
@@ -51,11 +55,11 @@ Do not invent missing entities, relationships, currency, status transitions, wor
 
 ## Required output files
 
-Write everything into `data/catalog/` in the repository root. Database-level files go directly in that
+Write everything into `data/{database}/catalog/` in the repository root. Database-level files go directly in that
 folder; table files go in two subfolders.
 
 ```text
-data/catalog/
+data/{database}/catalog/
   database.json             UI data: database, counts, documents, tables
   relationships.json        UI data: all relationships
   business-areas.json       UI data: business areas
@@ -75,20 +79,20 @@ those tables, for example `sales.customers` and `crm.customers`. Use the same `{
 
 Create or update:
 
-- `data/catalog/database.json` — UI data for the whole database (see [UI data files](#ui-data-files)).
-- `data/catalog/relationships.json` — UI data for all relationships.
-- `data/catalog/business-areas.json` — UI data for the business areas.
-- `data/catalog/database-overview.md`
-- `data/catalog/relationships.md`
-- `data/catalog/business-areas.md`
-- `data/catalog/tables/{name}.json` — UI data for every table in the supplied inventory.
-- `data/catalog/documentation/{name}.md` — one detailed document for every table in the supplied inventory.
+- `data/{database}/catalog/database.json` — UI data for the whole database (see [UI data files](#ui-data-files)).
+- `data/{database}/catalog/relationships.json` — UI data for all relationships.
+- `data/{database}/catalog/business-areas.json` — UI data for the business areas.
+- `data/{database}/catalog/database-overview.md`
+- `data/{database}/catalog/relationships.md`
+- `data/{database}/catalog/business-areas.md`
+- `data/{database}/catalog/tables/{name}.json` — UI data for every table in the supplied inventory.
+- `data/{database}/catalog/documentation/{name}.md` — one detailed document for every table in the supplied inventory.
 
 The catalog describes one database at a time: replace files from an earlier run and remove table files whose
-table is no longer in the inventory. Do not confuse `data/catalog/database.json` (UI data written by you)
-with the input `data/extracted/database.json` (written by the exporter). Never write into `data/extracted/`. Links from the
-Markdown to the input files are relative, for example `../extracted/database.json` from `data/catalog/` and
-`../../extracted/dbo.Customers.json` from `data/catalog/documentation/`.
+table is no longer in the inventory. Do not confuse `data/{database}/catalog/database.json` (UI data written by you)
+with the input `data/{database}/extracted/database.json` (written by the exporter). Never write into `data/{database}/extracted/`. Links from the
+Markdown to the input files are relative, for example `../extracted/database.json` from `data/{database}/catalog/` and
+`../../extracted/dbo.Customers.json` from `data/{database}/catalog/documentation/`.
 
 The Markdown files are the complete documentation: include all possible details. The UI data files are a
 compact, database-only view of the same facts and interpretations for the SEH_Intelligence_Platform UI.
@@ -202,7 +206,7 @@ Mermaid text. Do not copy the input JSON wholesale. The only paths allowed are t
   no Markdown.
 - Keep the content consistent with the Markdown documents.
 
-### `data/catalog/database.json`
+### `data/{database}/catalog/database.json`
 
 ```json
 {
@@ -241,7 +245,7 @@ Mermaid text. Do not copy the input JSON wholesale. The only paths allowed are t
 }
 ```
 
-### `data/catalog/relationships.json`
+### `data/{database}/catalog/relationships.json`
 
 ```json
 {
@@ -262,7 +266,7 @@ Mermaid text. Do not copy the input JSON wholesale. The only paths allowed are t
 }
 ```
 
-### `data/catalog/business-areas.json`
+### `data/{database}/catalog/business-areas.json`
 
 ```json
 {
@@ -277,7 +281,7 @@ Mermaid text. Do not copy the input JSON wholesale. The only paths allowed are t
 }
 ```
 
-### `data/catalog/tables/{name}.json`
+### `data/{database}/catalog/tables/{name}.json`
 
 ```json
 {
@@ -333,7 +337,7 @@ Mermaid text. Do not copy the input JSON wholesale. The only paths allowed are t
 ```
 
 `documents` lists every generated Markdown file, overview documents first and then one entry per table in
-the same order as `tables`; `path` and `detailsPath` are relative to `data/catalog/`. Every table belongs to exactly one
+the same order as `tables`; `path` and `detailsPath` are relative to `data/{database}/catalog/`. Every table belongs to exactly one
 business area in `business-areas.json`, and its `businessArea` in `database.json` and in its
 `tables/{name}.json` file names that same area; use an area such as "Other" only when no grouping is
 defensible, and explain it in `business-areas.md`. `foreignKey` is `null` for columns that do not reference
@@ -365,7 +369,7 @@ Write complete, well-structured Markdown for business users. Use simple language
 
 ## Boundaries and completion
 
-- Modify only the requested Markdown documentation and UI data files under `data/catalog/`.
+- Modify only the requested Markdown documentation and UI data files under `data/{database}/catalog/`.
 - Do not modify input JSON, this reusable prompt, the database, backend code or unrelated files.
 - Do not create a relationship discovery algorithm, application feature or test cases.
 - Use AI reasoning directly over the supplied JSON.

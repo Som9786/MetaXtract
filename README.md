@@ -3,23 +3,25 @@
 **Database Metadata & Snapshot Generator** · *Extract. Understand. Document.*
 
 MetaXtract is a small ASP.NET Core 9 Web API with a React UI. It reads a database **read-only** and
-writes sanitized, AI-ready JSON files to `data/extracted/`. An AI model can later use these files to write
+writes sanitized, AI-ready JSON files to `data/{database}/extracted/`. An AI model can later use these files to write
 Markdown documentation and Mermaid ER diagrams without reconnecting to the database.
 
 ```
 MetaXtract.sln
 README.md                    This file (development)
 DEPLOYMENT.md                Setup steps for the target machine; Publish copies it into the package as README.md
-AI-DOCUMENTATION-PROMPT.md   Prompt for an AI assistant to turn data/extracted/ into data/catalog/
+AI-DOCUMENTATION-PROMPT.md   Prompt for an AI assistant to turn data/{database}/extracted/ into data/{database}/catalog/
 src/MetaXtract.Api/          Web API (also serves the UI from wwwroot/)
 src/metaxtract-ui/           MetaXtract UI (React + Vite)
-tests/MetaXtract.Api.Tests/  xUnit tests (sanitizer, classifier, read-only guard, catalog queries)
-data/extracted/              MetaXtract export (generated JSON; git-ignored)
-data/catalog/                AI documentation and UI data (written by the AI prompt; git-ignored)
+tests/MetaXtract.Api.Tests/  xUnit tests for the backend (extraction, sanitization, security, storage, API)
+.github/workflows/ci.yml     CI: builds and tests the backend, lints, tests and builds the UI
+data/{database}/            One folder per database (the name from the connection string; git-ignored):
+  extracted/                  MetaXtract export (generated JSON)
+  catalog/                    AI documentation and UI data (written by the AI prompt)
 scripts/                     All scripts:
   Start / Stop (.bat, .ps1)    launch / stop MetaXtract from source (development)
   Publish (.bat, .ps1)         build a ready-to-run package for another machine (e.g. a VDI)
-  Generate-Docs (.bat, .ps1)   run an installed AI agent on the prompt to write data/catalog/, then check it
+  Generate-Docs (.bat, .ps1)   run an installed AI agent on the prompt to write data/{database}/catalog/, then check it
   Deploy-Start / Deploy-Stop   package-only scripts; Publish copies them without the prefix
                                (Deploy-Start.bat -> Start.bat)
 ```
@@ -32,7 +34,8 @@ browser. Server output goes to `backend.log` in the repository root. **`scripts\
 
 - `scripts\Start.bat rebuild` rebuilds the UI after changes in `src/metaxtract-ui`.
 - PowerShell alternative: `.\scripts\Start.ps1` (options `-Rebuild`, `-NoBrowser`, `-Port`) and `.\scripts\Stop.ps1`.
-  Either pair can stop an instance started by the other. If scripts are blocked by the execution
+  Either pair can stop an instance started by the other. The Stop scripts only stop MetaXtract processes
+  from this repository folder; another program on the port is reported, not killed. If scripts are blocked by the execution
   policy, run `powershell -ExecutionPolicy Bypass -File .\scripts\Start.ps1` or use the `.bat` files, which
   are not affected by the policy.
 - The page shows backend status, summary metrics (tables, files, last run), the database connection
@@ -53,11 +56,11 @@ machine itself are in [DEPLOYMENT.md](DEPLOYMENT.md), which also ships in the pa
 
 Double-click **`scripts\Publish.bat`**, or run `.\scripts\Publish.ps1`. It:
 
-1. builds the UI into `src/MetaXtract.Api/wwwroot`;
+1. runs the backend tests (`dotnet test`; skip with `-SkipTests`), then builds the UI into `src/MetaXtract.Api/wwwroot`;
 2. publishes the backend in **Release** as a single self-contained `MetaXtract.Api.exe` for `win-x64`
    (the .NET runtime and all DLLs are inside it);
 3. adds the package `Start`/`Stop` scripts (the `scripts\Deploy-*` files, renamed without the
-   prefix), `DEPLOYMENT.md` (as `README.md`) and an empty `data\extracted` folder;
+   prefix), `DEPLOYMENT.md` (as `README.md`) and an empty `data` folder;
 4. zips everything.
 
 Output: `publish\MetaXtract\` (about 106 MB) and `publish\MetaXtract.zip` (about 45 MB):
@@ -71,14 +74,15 @@ README.md                     setup steps
 Generate-Docs.bat / .ps1      AI documentation: run an installed AI agent, then check the result
 AI-DOCUMENTATION-PROMPT.md    the prompt Generate-Docs gives to the agent
 wwwroot\                      UI files
-data\extracted\               generated files
+data\{database}\              generated files (extracted\) and AI documentation (catalog\), per database
 ```
 
 | Option | Effect |
 |---|---|
 | `-FrameworkDependent` | Much smaller package; the target needs the ASP.NET Core 9 runtime installed |
-| `-IncludeData` | Copies the current `data\extracted` and `data\catalog` files into the package |
+| `-IncludeData` | Copies the current `data\{database}\extracted` and `data\{database}\catalog` files into the package. **These contain client sample data** (sanitized sample rows); Publish prints a warning. |
 | `-NoZip` | Skips the zip |
+| `-SkipTests` | Skips `dotnet test` before packaging |
 
 Each run replaces `publish\MetaXtract\`. Edit settings on the target machine, not in that folder.
 
@@ -104,7 +108,7 @@ Each run replaces `publish\MetaXtract\`. Edit settings on the target machine, no
 | `Stop.bat` | `.\Stop.ps1` |
 
 MetaXtract opens at http://localhost:5277. Set `METAXTRACT_PORT` (or `.\Start.ps1 -Port 5300`) to use
-another port. Generated files are written to `data\extracted` inside the package folder, and the server log
+another port. Generated files are written to `data\{database}\extracted` inside the package folder, and the server log
 is `metaxtract.log`.
 
 How the package differs from the development setup:
@@ -112,42 +116,51 @@ How the package differs from the development setup:
 - It runs in the **Production** environment, so user-secrets are not used. Settings come from
   `appsettings.json` (including the sign-in password) or environment variables.
 - Swagger (`/swagger`) is not available.
-- `Stop.bat` / `Stop.ps1` stop whatever listens on the port, so other copies are not affected.
+- `Stop.bat` / `Stop.ps1` only stop `MetaXtract.Api.exe` from that package folder (and its console
+  window), so other copies are not affected; another program on the port is reported, not killed.
 
 To update the target machine, run `scripts\Publish.bat` again and copy the new files over the old folder, **except
 `appsettings.json`**: keep your edited copy (back it up first; it holds the
-password) and the `data` folder. Updating from a build that used `docs\db`: move its files to
-`data\extracted`, or simply generate again.
+password) and the `data` folder. Updating from a build that used `docs\db` or `data\extracted` and `data\catalog`
+(one database only): move those files to `data\{database}\extracted` and `data\{database}\catalog`, or simply
+generate again.
 
 ## AI documentation
 
 `scripts\Generate-Docs.bat` (in the package: `Generate-Docs.bat`) runs an AI coding agent installed on the
-machine on [AI-DOCUMENTATION-PROMPT.md](AI-DOCUMENTATION-PROMPT.md): it reads `data/extracted/` and writes
-`data/catalog/`. It shows only the supported agents that are installed (arrow keys and Enter; the last choice
+machine on [AI-DOCUMENTATION-PROMPT.md](AI-DOCUMENTATION-PROMPT.md): it reads `data/{database}/extracted/` and writes
+`data/{database}/catalog/`. It shows only the supported agents that are installed (arrow keys and Enter; the last choice
 is remembered), or takes `-Agent <command>`. `-List` shows what is installed, `-CheckOnly` only validates
-`data/catalog/`.
+`data/{database}/catalog/`. With snapshots of several databases, choose one with `-Database <name>` (the folder
+name under `data/`); the **AI documentation** card on the page shows the full command for the configured database.
 
 | Agent | Command | How it is run | Status |
 |---|---|---|---|
-| Claude Code | `claude` | `claude -p` (instruction on stdin), permission mode `dontAsk`; may only read and edit `data/catalog/**`, no shell or web | Tested |
-| Codex CLI | `codex` | `codex exec -` (instruction on stdin), sandbox `workspace-write` (no network, writes only inside the folder) | Untested: starts correctly, but no successful run yet |
+| Claude Code | `claude` | `claude -p` (instruction on stdin), permission mode `dontAsk`; may only read `AI-DOCUMENTATION-PROMPT.md`, `data/{database}/extracted/**` and `data/{database}/catalog/**`, and only write `data/{database}/catalog/**`; `appsettings*.json`, `.git`, `.claude`, `src`, `tests` and other databases' folders are denied; no shell or web. Glob and Grep are allowed without a path rule (Claude Code applies the Read rules to them on a best-effort basis). | Tested |
+| Codex CLI | `codex` | `codex exec -` (instruction on stdin), sandbox `workspace-write`: no network, but it can read and write the **whole folder, including `appsettings.json`** (passwords and keys) | Untested: starts correctly, but no successful run yet |
 | Gemini CLI, Qwen Code | `gemini`, `qwen` | `-p` with `--approval-mode auto_edit` | Untested |
 | GitHub Copilot CLI | `copilot` | `-p` with `--allow-all-tools` | Untested |
 | Cursor | `cursor-agent` | `-p` with `--force` | Untested |
 | OpenCode | `opencode` | `opencode run` | Untested |
 
-Other known agents (Amp, Goose, Kiro, ...) are listed as "installed, not supported" when found.
+Untested agents run with broader rights than Claude Code (for example `--allow-all-tools` or `--force`), so
+Generate-Docs refuses them unless you add **`-AllowUntested`**. Other known agents (Amp, Goose, Kiro, ...) are
+listed as "installed, not supported" when found. `-Yes` skips the confirmation, but a warning that sample rows
+are sent to the AI provider is still printed.
 
 After the agent finishes, the script checks the prompt's completion rules: exactly the expected files, valid
 JSON with the documented properties, every table and column of the export covered, business areas and
 relationships consistent, links resolving, evidence values valid, and no masking tokens, server name or run
-metadata in the output. It also fails if the export changed or if any file outside `data/catalog/` was
-added, changed or deleted. Each run writes `generate-docs-<date>.log` (git-ignored as `*.log`).
+metadata in the output. It also fails if the export changed or if any file outside `data/{database}/catalog/` was
+added, changed or deleted (including `.claude` and `.git` hooks, info and config). Each run writes `generate-docs-<date>.log` (git-ignored as `*.log`).
 
 The export and the prompt are sent to the chosen agent's provider; the agent must be installed and signed in.
 
-The page's **AI documentation** card shows the same steps, the agents found on the machine, whether `data/catalog` is
-up to date with the snapshot, and the prompt (**View prompt**). It never runs an agent itself.
+The page's **AI documentation** card shows the same steps, the agents found on the machine, whether `data/{database}/catalog` is
+up to date with the snapshot, and the prompt (**View prompt**). It never runs an agent itself. Previewing or
+downloading the AI catalog files requires the **View sample data** permission (`DataReader` role), because the
+documentation is written from sample rows. The catalog zip contains one top-level `catalog/` folder
+(`catalog/database.json`, `catalog/tables/...`, `catalog/documentation/...`).
 
 ## Run
 
@@ -223,12 +236,12 @@ looked up in `database.json`, never built from the URL.
 | Section | Key | Default | Notes |
 |---|---|---|---|
 | `Database` | `Provider` | `SqlServer` | `SqlServer` or `PostgreSql` |
-| | `ConnectionStrings:{Provider}` | localhost / `SEH_Intelligence_Demo`, Windows auth | Do not put passwords here |
+| | `ConnectionStrings:{Provider}` | localhost / `SEH_Validation_Retail`, Windows auth | Do not put passwords here |
 | | `Username`, `Password` | – | Merged into the connection string at runtime. Use user-secrets or env vars (`Database__Password`). |
 | | `IncludeSchemas` / `ExcludeSchemas` | all | |
 | | `ExactRowCounts` | `false` | `COUNT_BIG(*)` instead of catalog counts |
-| `Documentation` | `OutputDirectory` | `data/extracted` | Relative to the folder MetaXtract runs from; `appsettings.Development.json` sets `../../data/extracted` (the repository's `data/extracted`) |
-| | `CatalogDirectory` | `data/catalog` | AI documentation written by Generate-Docs, shown read-only on the page; development uses `../../data/catalog` |
+| `Documentation` | `OutputDirectory` | `data/{database}/extracted` | Relative to the folder MetaXtract runs from; `{database}` becomes the database name from the connection string, so each database keeps its own files. `appsettings.Development.json` sets `../../data/{database}/extracted` (the repository's `data` folder) |
+| | `CatalogDirectory` | `data/{database}/catalog` | AI documentation written by Generate-Docs, shown read-only on the page; development uses `../../data/{database}/catalog` |
 | | `IncludeModuleDefinitions` | `true` | Trigger source code in table JSON |
 | | `RemoveStaleFiles` | `true` | Deletes files of dropped tables, only after a fully successful run |
 | `Sampling` | `MaxRowsPerTable` | `100` | |

@@ -21,7 +21,8 @@ public sealed class TableSelectionException(IReadOnlyList<string> problems)
 }
 
 /// <summary>A table that can be documented (its schema passes Database:IncludeSchemas / ExcludeSchemas).</summary>
-public sealed record AvailableTable(string Schema, string Name, string FullName, long RowCount, int ColumnCount);
+/// <remarks>RowCount comes from the catalog (no COUNT(*)); it is 0 with RowCountKnown false for never-analyzed PostgreSQL tables.</remarks>
+public sealed record AvailableTable(string Schema, string Name, string FullName, long RowCount, int ColumnCount, bool RowCountKnown = true);
 
 public sealed record GenerationResult(
     string RunId,
@@ -39,10 +40,21 @@ public sealed record GenerationResult(
     /// <summary>The tables this run wrote, or null when it covered all tables.</summary>
     IReadOnlyList<string>? SelectedTables = null);
 
+/// <summary>Progress of a running generation: files planned for this run and files handled so far.</summary>
+public sealed record GenerationProgress(int FilesPlanned, int FilesDone, DateTime StartedAtUtc);
+
 /// <summary>
 /// Orchestrates one generation run: read the catalog, then write per-table schema and data files,
 /// then database.json. If the catalog cannot be read nothing is written, so existing files survive.
 /// </summary>
+/// <remarks>
+/// Each file is replaced atomically and database.json (the index the read endpoints use) is written last;
+/// stale files are only deleted after a fully successful run. A run that is cancelled or stopped midway
+/// (application shutdown) therefore deletes nothing and keeps the previous database.json, but the tables
+/// it reached already have their new files, so the folder can briefly mix two runs until the next
+/// generation (each file's meta.generationRunId tells them apart). Writing to a staging folder and swapping
+/// it in would avoid that, but a partial (selected tables) run builds on the previous files, so it is not done.
+/// </remarks>
 public sealed class DocumentationGenerator(
     IDatabaseProviderFactory providerFactory,
     DocumentStore store,
@@ -59,7 +71,14 @@ public sealed class DocumentationGenerator(
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly SamplingOptions _sampling = samplingOptions.Value;
 
+    private GenerationProgress? _progress;
+
     public bool IsRunning => _gate.CurrentCount == 0;
+
+    /// <summary>Files planned and handled so far by the running generation; null while reading the catalog or when idle.</summary>
+    public GenerationProgress? Progress => Volatile.Read(ref _progress);
+
+    private void ReportProgress(GenerationProgress? progress) => Volatile.Write(ref _progress, progress);
 
     /// <summary>Generates files for all tables, or only for <paramref name="selectedTables"/> when given.</summary>
     /// <remarks>
@@ -76,18 +95,22 @@ public sealed class DocumentationGenerator(
         }
         finally
         {
+            ReportProgress(null);
             _gate.Release();
         }
     }
 
     public Task<GenerationResult> GenerateAsync(CancellationToken ct) => GenerateAsync(null, ct);
 
-    /// <summary>Tables that can be documented, read from the database catalog (read-only; nothing is written).</summary>
+    /// <summary>
+    /// Tables that can be documented, read from the database catalog (read-only; nothing is written). Row counts
+    /// are catalog counts or estimates: no COUNT(*) runs here, even with Database:ExactRowCounts.
+    /// </summary>
     public async Task<IReadOnlyList<AvailableTable>> ListAvailableTablesAsync(CancellationToken ct)
     {
-        var snapshot = await ReadCatalogAsync(providerFactory.Create(), "table list", ct);
+        var snapshot = await ReadCatalogAsync(providerFactory.Create(), countRows: false, "table list", ct);
         return snapshot.Tables.Where(t => IncludeSchema(t.Schema))
-            .Select(t => new AvailableTable(t.Schema, t.Name, t.FullName, t.RowCount, t.Columns.Count))
+            .Select(t => new AvailableTable(t.Schema, t.Name, t.FullName, t.RowCount, t.Columns.Count, t.RowCountKnown))
             .OrderBy(t => t.FullName, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
@@ -122,11 +145,11 @@ public sealed class DocumentationGenerator(
         return result;
     }
 
-    private async Task<CatalogSnapshot> ReadCatalogAsync(IDatabaseProvider provider, string purpose, CancellationToken ct)
+    private async Task<CatalogSnapshot> ReadCatalogAsync(IDatabaseProvider provider, bool countRows, string purpose, CancellationToken ct)
     {
         try
         {
-            return await provider.ReadCatalogAsync(ct);
+            return await provider.ReadCatalogAsync(countRows, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -144,7 +167,7 @@ public sealed class DocumentationGenerator(
         var provider = providerFactory.Create();
         logger.LogInformation("Generation {RunId} started using {Provider}", runId, provider.ProviderType);
 
-        var snapshot = await ReadCatalogAsync(provider, $"run {runId}", ct);
+        var snapshot = await ReadCatalogAsync(provider, countRows: true, $"run {runId}", ct);
 
         var previousIndex = await store.ReadIndexAsync(ct);
         var availableTables = snapshot.Tables.Where(t => IncludeSchema(t.Schema)).ToList();
@@ -164,11 +187,19 @@ public sealed class DocumentationGenerator(
             RelatedFiles = related,
         };
 
+        // Descriptions and SQL expressions are free text from the database: scrub them like sample values.
+        Func<string, string> scrub = text => sanitizer.Scrub(text, out _);
+
         var errors = new List<GenerationError>();
         var warnings = new List<string>(snapshot.Warnings);
         var tableEntries = new List<TableEntry>();
         var sensitiveTotal = 0;
         int schemaWritten = 0, dataWritten = 0, dataFailed = 0;
+
+        // Two files per table plus database.json; a file counts as done once written or failed.
+        var filesPlanned = tables.Count * 2 + 1;
+        var filesDone = 0;
+        ReportProgress(new GenerationProgress(filesPlanned, 0, started));
 
         foreach (var table in tables)
         {
@@ -187,7 +218,7 @@ public sealed class DocumentationGenerator(
             try
             {
                 var doc = DocumentBuilder.BuildTable(Meta(DocumentTypes.Table, related), snapshot, table, tablesByName,
-                    incoming[table.FullName].ToList(), sensitivity);
+                    incoming[table.FullName].ToList(), sensitivity, scrub);
                 await store.WriteAsync(schemaFile, doc, ct);
                 schemaWritten++;
             }
@@ -196,6 +227,7 @@ public sealed class DocumentationGenerator(
                 logger.LogError(ex, "Writing schema file for {Table} failed", table.FullName);
                 errors.Add(new GenerationError(table.FullName, "schema", ex.Message, store.Exists(schemaFile)));
             }
+            ReportProgress(new GenerationProgress(filesPlanned, ++filesDone, started));
 
             string dataStatus;
             try
@@ -213,6 +245,7 @@ public sealed class DocumentationGenerator(
                 logger.LogError(ex, "Sampling {Table} failed; previous data file retained: {Retained}", table.FullName, retained);
                 errors.Add(new GenerationError(table.FullName, "data", ex.Message, retained));
             }
+            ReportProgress(new GenerationProgress(filesPlanned, ++filesDone, started));
 
             tableEntries.Add(new TableEntry
             {
@@ -220,7 +253,7 @@ public sealed class DocumentationGenerator(
                 Name = table.Name,
                 FullName = table.FullName,
                 MermaidEntity = DocumentBuilder.MermaidEntity(table.Schema, table.Name),
-                Description = table.Description,
+                Description = scrub.Scrub(table.Description),
                 RowCount = table.RowCount,
                 RowCountSource = table.RowCountSource,
                 ColumnCount = table.Columns.Count,
@@ -259,7 +292,7 @@ public sealed class DocumentationGenerator(
         var completed = DateTime.UtcNow;
         var status = errors.Count == 0 ? "Succeeded" : "CompletedWithErrors";
         var databaseDoc = BuildDatabaseDocument(Meta(DocumentTypes.Database, new() { ["tableSchema"] = "{schema}.{table}.json", ["tableData"] = "{schema}.{table}.data.json" }),
-            snapshot, documentedTables, tableEntries, sensitiveTotal, new GenerationInfo
+            snapshot, documentedTables, tableEntries, sensitiveTotal, scrub, new GenerationInfo
             {
                 StartedAtUtc = started,
                 CompletedAtUtc = completed,
@@ -287,6 +320,7 @@ public sealed class DocumentationGenerator(
                 Errors = errors,
             });
         await store.WriteAsync(DocumentStore.DatabaseFileName, databaseDoc, ct);
+        ReportProgress(new GenerationProgress(filesPlanned, ++filesDone, started));
 
         // Only a full run decides what is stale; a partial run never deletes files.
         if (selectedNames is null && errors.Count == 0 && documentationOptions.Value.RemoveStaleFiles && previousIndex is not null)
@@ -453,7 +487,7 @@ public sealed class DocumentationGenerator(
         redactions += n;
         if (text.Length > maxLen)
         {
-            text = text[..maxLen] + "â€¦[truncated]";
+            text = text[..maxLen] + "…[truncated]";
             truncated++;
         }
         return text;
@@ -510,7 +544,7 @@ public sealed class DocumentationGenerator(
     // ---------------- database.json ----------------
 
     private static DatabaseDocument BuildDatabaseDocument(DocumentMeta meta, CatalogSnapshot snapshot, List<TableInfo> tables,
-        List<TableEntry> entries, int sensitiveTotal, GenerationInfo generation)
+        List<TableEntry> entries, int sensitiveTotal, Func<string, string> scrub, GenerationInfo generation)
     {
         var included = tables.Select(t => t.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var byName = snapshot.Tables.ToDictionary(t => t.FullName, StringComparer.OrdinalIgnoreCase);
@@ -528,7 +562,7 @@ public sealed class DocumentationGenerator(
             Schema = m.Schema,
             Name = m.Name,
             Type = m.Type,
-            Description = m.Description,
+            Description = scrub.Scrub(m.Description),
             CreateDate = m.CreateDate,
             ModifyDate = m.ModifyDate,
             ReferencedTables = moduleTables[$"{m.Schema}.{m.Name}"].Distinct().Order().ToList(),
@@ -549,8 +583,8 @@ public sealed class DocumentationGenerator(
                 Collation = d.Collation,
                 CompatibilityLevel = d.CompatibilityLevel,
                 CreateDate = d.CreateDate,
-                Description = d.Description,
-                ExtendedProperties = d.ExtendedProperties,
+                Description = scrub.Scrub(d.Description),
+                ExtendedProperties = scrub.Scrub(d.ExtendedProperties),
             },
             Summary = new DatabaseSummary
             {
@@ -583,14 +617,14 @@ public sealed class DocumentationGenerator(
                 {
                     Name = s.Name,
                     Owner = s.Owner,
-                    Description = s.Description,
+                    Description = scrub.Scrub(s.Description),
                     TableCount = tables.Count(t => t.Schema == s.Name),
                     ViewCount = modules.Count(m => m.Schema == s.Name && m.Type.Contains("VIEW")),
                     RoutineCount = modules.Count(m => m.Schema == s.Name && !m.Type.Contains("VIEW")),
                     Tables = tables.Where(t => t.Schema == s.Name).Select(t => t.Name).ToList(),
                 }).ToList(),
             Tables = entries,
-            Relationships = foreignKeys.Select(fk => DocumentBuilder.BuildRelationship(fk, byName.GetValueOrDefault($"{fk.Schema}.{fk.Table}"))).ToList(),
+            Relationships = foreignKeys.Select(fk => DocumentBuilder.BuildRelationship(fk, byName.GetValueOrDefault($"{fk.Schema}.{fk.Table}"), scrub)).ToList(),
             ProgrammableObjects = new ProgrammableObjects
             {
                 Views = modules.Where(m => m.Type.Contains("VIEW")).Select(Module).ToList(),

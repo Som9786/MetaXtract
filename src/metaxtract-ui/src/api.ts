@@ -29,6 +29,8 @@ export interface BackendStatus {
   database: string | null;
   outputDirectory: string;
   isGenerating: boolean;
+  /** Files planned and handled so far by the running snapshot; null when idle or while reading the catalog. */
+  progress: { filesPlanned: number; filesDone: number; startedAtUtc: string } | null;
   hasGeneratedFiles: boolean;
   generatedAtUtc: string | null;
   generationRunId: string | null;
@@ -47,7 +49,10 @@ export interface AvailableTable {
   schema: string;
   name: string;
   fullName: string;
+  /** Catalog estimate; 0 when unknown (see rowCountKnown). */
   rowCount: number;
+  /** False when the database catalog has no row count for this table. */
+  rowCountKnown: boolean;
   columnCount: number;
   /** Has files from an earlier run. */
   documented: boolean;
@@ -55,6 +60,7 @@ export interface AvailableTable {
 
 export interface AvailableTables {
   count: number;
+  /** Sum of the estimated row counts (tables with an unknown count add 0). */
   totalRows: number;
   tables: AvailableTable[];
 }
@@ -117,6 +123,8 @@ export interface AiDocsStatus {
   agents: { command: string; name: string; tested: boolean }[];
   unsupportedAgents: { command: string; name: string }[];
   scriptPath: string | null;
+  /** The configured database as a folder name (data/{database}/...); passed to Generate-Docs -Database. */
+  databaseFolder: string;
   promptAvailable: boolean;
 }
 
@@ -145,9 +153,21 @@ export const ROLES = {
 } as const;
 
 /** Called when the session has expired, so the app can show the sign-in page again. */
-let onSignedOut: () => void = () => {};
-export function setSignedOutHandler(handler: () => void) {
+let onSignedOut: () => void | Promise<void> = () => {};
+export function setSignedOutHandler(handler: () => void | Promise<void>) {
   onSignedOut = handler;
+}
+
+// Several requests fail with 401 together when the session ends (the page polls in parallel): the handler
+// runs once for all of them.
+let signingOut: Promise<void> | null = null;
+function signedOut() {
+  signingOut ??= Promise.resolve()
+    .then(() => onSignedOut())
+    .catch(() => {})
+    .finally(() => {
+      signingOut = null;
+    });
 }
 
 async function send(path: string, init?: RequestInit, forbidden = 'You are not allowed to do this.'): Promise<Response> {
@@ -171,7 +191,7 @@ async function send(path: string, init?: RequestInit, forbidden = 'You are not a
     }
     if (response.status === 401 && !path.startsWith('/api/auth/')) {
       message = 'Your session has ended. Please sign in again.';
-      onSignedOut();
+      signedOut();
     }
     if (response.status === 403) message = forbidden;
     throw new ApiError(message, response.status);
@@ -187,6 +207,8 @@ async function request<T>(path: string, init?: RequestInit, forbidden?: string):
 const post = (body?: unknown): RequestInit => ({ method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) });
 
 const DATA_READER_REQUIRED = 'Your account is not allowed to view sample data.';
+const AI_FILE_FORBIDDEN =
+  'Your account is not allowed to open this AI catalog file. AI catalog files can contain sample values, which need the View sample data permission.';
 
 export const api = {
   // Session
@@ -201,9 +223,9 @@ export const api = {
   aiDocs: () => request<AiDocsStatus>('/api/ai-docs'),
   aiPrompt: async () => (await send('/api/ai-docs/prompt')).text(),
   aiFiles: () => request<{ directory: string; files: GeneratedFile[] }>('/api/ai-docs/files'),
-  /** One AI documentation file; the Markdown documents need the DataReader permission (they contain sample rows). */
+  /** One AI catalog file; every AI catalog file (JSON and Markdown) can contain sample values and needs the DataReader permission. */
   aiFileContent: async (path: string) =>
-    (await send(`/api/ai-docs/files/content?path=${encodeURIComponent(path)}`, undefined, 'Your account is not allowed to view sample data, which the AI documents contain.')).blob(),
+    (await send(`/api/ai-docs/files/content?path=${encodeURIComponent(path)}`, undefined, AI_FILE_FORBIDDEN)).blob(),
   /** Generates all tables, or only `tables` (schema.table) when given; other tables' files are kept. */
   generate: (tables?: string[]) =>
     request<GenerationResult>('/api/database/generate', post(tables?.length ? { tables } : undefined), 'Your account is not allowed to generate snapshots.'),
@@ -214,7 +236,7 @@ export const api = {
     (await send(`/api/database/files/content?path=${encodeURIComponent(path)}`, undefined, DATA_READER_REQUIRED)).blob(),
   /** All generated files as one zip; skipped = sample-data files left out for lack of the DataReader permission. */
   archive: () => downloadZip('/api/database/files/archive'),
-  /** All AI documentation files as one zip; skipped = Markdown documents left out for lack of the DataReader permission. */
+  /** All AI catalog files as one zip; needs the DataReader permission (403 otherwise). */
   aiArchive: () => downloadZip('/api/ai-docs/files/archive'),
 };
 

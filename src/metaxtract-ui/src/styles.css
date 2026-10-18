@@ -4,8 +4,9 @@
   --surface: #ffffff;
   --surface2: #f9faff;
   --ink: #17213a;
-  --muted: #748099;
-  --faint: #9ba5b7;
+  /* Text tokens meet 4.5:1 on --surface, --surface2 and --bg. */
+  --muted: #5f6b82;
+  --faint: #677289;
   --line: #e8edf5;
   --primary: #555bdc;
   --primarydark: #454bc3;
@@ -31,7 +32,7 @@
   --surface2: #1b2740;
   --ink: #f0f4ff;
   --muted: #a1aec8;
-  --faint: #7d8aa5;
+  --faint: #8592ad;
   --line: #2b3851;
   --primary: #989bff;
   --primarydark: #787ff1;
@@ -127,6 +128,8 @@ h1 { font-size: 27px; line-height: 1.24; letter-spacing: -1.1px; margin: 0 0 8px
 .metric-name { font-size: 11px; color: var(--muted); font-weight: 650; margin: 0 0 5px; }
 .metric-val { font-size: 22px; font-weight: 825; letter-spacing: -0.9px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .metric-val.smaller { font-size: 16px; letter-spacing: -0.35px; }
+.metric-of { font-size: 14px; font-weight: 650; color: var(--muted); letter-spacing: -0.2px; }
+.metric-progress { margin-top: 6px; }
 .metric-desc { font-size: 11px; color: var(--muted); margin-top: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .coverage { margin-top: 6px; }
 .coverage + .coverage { margin-top: 10px; }
@@ -371,6 +374,28 @@ h1 { font-size: 27px; line-height: 1.24; letter-spacing: -1.1px; margin: 0 0 8px
 .muted-text { color: var(--muted); font-size: 12px; }
 .warn-text { color: var(--amber); }
 pre { white-space: pre-wrap; word-break: break-word; background: var(--codebg); color: var(--codeink); padding: 17px; border-radius: 10px; font-size: 11px; max-height: 60vh; overflow: auto; line-height: 1.65; margin: 0; }
+.mini-foot button:disabled { color: var(--muted); cursor: not-allowed; text-decoration: none; }
+.mini-foot button[aria-busy="true"] { cursor: progress; }
+.icon-btn.is-busy { animation: pulse 1.2s ease-in-out infinite; cursor: progress; }
+
+/* Rendered Markdown in the file preview. */
+.markdown-preview { border: 1px solid var(--line); border-radius: 10px; padding: 4px 20px 16px; max-height: 60vh; overflow: auto; font-size: 13px; line-height: 1.6; color: var(--ink); overflow-wrap: anywhere; }
+.markdown-preview h1, .markdown-preview h2, .markdown-preview h3, .markdown-preview h4 { line-height: 1.3; margin: 1.2em 0 0.5em; letter-spacing: -0.2px; }
+.markdown-preview h1 { font-size: 20px; }
+.markdown-preview h2 { font-size: 17px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.markdown-preview h3 { font-size: 14.5px; }
+.markdown-preview h4 { font-size: 13px; }
+.markdown-preview p, .markdown-preview ul, .markdown-preview ol, .markdown-preview blockquote { margin: 0 0 0.8em; }
+.markdown-preview ul, .markdown-preview ol { padding-left: 22px; }
+.markdown-preview a { color: var(--primary); }
+.markdown-preview blockquote { border-left: 3px solid var(--line); padding-left: 12px; color: var(--muted); }
+.markdown-preview code { font-size: 11.5px; background: var(--surface2); border: 1px solid var(--line); border-radius: 5px; padding: 1px 4px; }
+.markdown-preview pre { margin: 0 0 0.8em; max-height: none; }
+.markdown-preview pre code { background: none; border: 0; padding: 0; color: inherit; }
+.markdown-preview table { border-collapse: collapse; margin: 0 0 1em; font-size: 12px; display: block; overflow-x: auto; max-width: 100%; }
+.markdown-preview th, .markdown-preview td { border: 1px solid var(--line); padding: 5px 9px; text-align: left; vertical-align: top; }
+.markdown-preview th { background: var(--surface2); font-weight: 750; }
+.markdown-preview hr { border: 0; border-top: 1px solid var(--line); margin: 1.2em 0; }
 .toast { position: fixed; right: 25px; bottom: 25px; background: #17243b; color: #fff; box-shadow: 0 8px 25px #0c142b2b; border-radius: 10px; padding: 11px 17px; font-size: 12px; font-weight: 650; z-index: 50; max-width: min(420px, calc(100vw - 32px)); }
 
 /* ---- Responsive ---- */

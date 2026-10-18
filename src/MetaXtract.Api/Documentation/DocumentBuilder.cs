@@ -5,6 +5,11 @@ using MetaXtract.Api.Sanitization;
 namespace MetaXtract.Api.Documentation;
 
 /// <summary>Maps the catalog snapshot to the database / table JSON documents.</summary>
+/// <remarks>
+/// Free text taken from the database (descriptions, extended properties, default / computed / check / index
+/// filter expressions, trigger bodies) can hold literals such as e-mail addresses or secrets, so every such
+/// string goes through the optional <c>scrub</c> function (<see cref="ValueSanitizer.Scrub"/> in the generator).
+/// </remarks>
 public static partial class DocumentBuilder
 {
     [GeneratedRegex("[^A-Za-z0-9_]")]
@@ -38,13 +43,24 @@ public static partial class DocumentBuilder
             yield return new HashSet<string>(ix.KeyColumns.Select(k => k.Name), comparer);
     }
 
+    /// <summary>Applies <paramref name="scrub"/> to a nullable string; null when <paramref name="text"/> is null.</summary>
+    internal static string? Scrub(this Func<string, string>? scrub, string? text) =>
+        text is null || scrub is null ? text : scrub(text);
+
+    /// <summary>A copy of <paramref name="properties"/> with every value scrubbed (the same instance when nothing to do).</summary>
+    internal static Dictionary<string, string?> Scrub(this Func<string, string>? scrub, Dictionary<string, string?> properties) =>
+        scrub is null || properties.Count == 0
+            ? properties
+            : properties.ToDictionary(kv => kv.Key, kv => scrub.Scrub(kv.Value), properties.Comparer);
+
     public static TableDocument BuildTable(
         DocumentMeta meta,
         CatalogSnapshot snapshot,
         TableInfo table,
         IReadOnlyDictionary<string, TableInfo> tablesByName,
         IReadOnlyList<ForeignKeyInfo> incoming,
-        IReadOnlyDictionary<string, ColumnSensitivity> sensitivity)
+        IReadOnlyDictionary<string, ColumnSensitivity> sensitivity,
+        Func<string, string>? scrub = null)
     {
         var descSource = DescriptionSource(snapshot.Database.Provider);
         var pkCols = new HashSet<string>(table.PrimaryKey?.Columns ?? [], StringComparer.OrdinalIgnoreCase);
@@ -85,16 +101,16 @@ public static partial class DocumentBuilder
                 IsIdentity = c.IsIdentity,
                 Identity = c.IsIdentity ? new IdentityEntry(c.IdentitySeed, c.IdentityIncrement) : null,
                 IsComputed = c.IsComputed,
-                ComputedDefinition = c.ComputedDefinition,
+                ComputedDefinition = scrub.Scrub(c.ComputedDefinition),
                 IsPersisted = c.IsPersisted,
-                Default = c.DefaultDefinition is null ? null : new DefaultEntry(c.DefaultConstraintName, c.DefaultDefinition),
+                Default = c.DefaultDefinition is null ? null : new DefaultEntry(c.DefaultConstraintName, scrub.Scrub(c.DefaultDefinition)),
                 Collation = c.Collation,
                 IsRowGuid = c.IsRowGuid,
                 IsSparse = c.IsSparse,
                 GeneratedAlwaysType = c.GeneratedAlwaysType,
-                Description = c.Description,
+                Description = scrub.Scrub(c.Description),
                 DescriptionSource = c.Description is null ? null : descSource,
-                ExtendedProperties = c.ExtendedProperties,
+                ExtendedProperties = scrub.Scrub(c.ExtendedProperties),
                 DataClassification = c.DataClassification,
                 Sensitivity = ToEntry(s),
                 MermaidType = NonWordRegex().Replace(c.BaseType, "_"),
@@ -111,7 +127,7 @@ public static partial class DocumentBuilder
             OnUpdate = fk.OnUpdate,
             IsEnabled = !fk.IsDisabled,
             IsTrusted = !fk.IsNotTrusted,
-            Description = fk.Description,
+            Description = scrub.Scrub(fk.Description),
             Derived = DeriveRelationship(fk, table),
         }).ToList();
 
@@ -144,13 +160,13 @@ public static partial class DocumentBuilder
                 RowCountSource = table.RowCountSource,
                 TemporalType = table.TemporalType,
                 IsPartitioned = table.IsPartitioned,
-                Description = table.Description,
+                Description = scrub.Scrub(table.Description),
                 DescriptionSource = table.Description is null ? null : descSource,
-                ExtendedProperties = table.ExtendedProperties,
+                ExtendedProperties = scrub.Scrub(table.ExtendedProperties),
             },
             Columns = columns,
-            PrimaryKey = table.PrimaryKey is { } pk ? Key(pk) : null,
-            UniqueConstraints = table.UniqueConstraints.Select(Key).ToList(),
+            PrimaryKey = table.PrimaryKey is { } pk ? Key(pk, scrub) : null,
+            UniqueConstraints = table.UniqueConstraints.Select(k => Key(k, scrub)).ToList(),
             ForeignKeys = foreignKeys,
             ReferencedBy = referencedBy,
             Indexes = table.Indexes.Select(i => new IndexEntry
@@ -163,21 +179,21 @@ public static partial class DocumentBuilder
                 IsDisabled = i.IsDisabled,
                 KeyColumns = i.KeyColumns.Select(k => new IndexKeyEntry(k.Name, k.IsDescending ? "DESC" : "ASC")).ToList(),
                 IncludedColumns = i.IncludedColumns,
-                FilterDefinition = i.FilterDefinition,
-                Definition = i.Definition,
-                Description = i.Description,
+                FilterDefinition = scrub.Scrub(i.FilterDefinition),
+                Definition = scrub.Scrub(i.Definition),
+                Description = scrub.Scrub(i.Description),
             }).ToList(),
             CheckConstraints = table.CheckConstraints.Select(c => new CheckConstraintEntry
             {
                 Name = c.Name,
-                Definition = c.Definition,
+                Definition = scrub.Scrub(c.Definition)!,
                 Column = c.Column,
                 IsEnabled = !c.IsDisabled,
                 IsTrusted = !c.IsNotTrusted,
-                Description = c.Description,
+                Description = scrub.Scrub(c.Description),
             }).ToList(),
             DefaultConstraints = table.Columns.Where(c => c.DefaultDefinition is not null)
-                .Select(c => new DefaultConstraintEntry(c.DefaultConstraintName, c.Name, c.DefaultDefinition)).ToList(),
+                .Select(c => new DefaultConstraintEntry(c.DefaultConstraintName, c.Name, scrub.Scrub(c.DefaultDefinition))).ToList(),
             Triggers = table.Triggers.Select(t => new TriggerEntry
             {
                 Name = t.Name,
@@ -185,8 +201,8 @@ public static partial class DocumentBuilder
                 Events = t.Events,
                 Level = t.Level,
                 IsEnabled = !t.IsDisabled,
-                Definition = t.Definition,
-                Description = t.Description,
+                Definition = scrub.Scrub(t.Definition),
+                Description = scrub.Scrub(t.Description),
             }).ToList(),
             Dependencies = new DependenciesEntry
             {
@@ -212,7 +228,7 @@ public static partial class DocumentBuilder
         };
     }
 
-    public static RelationshipEntry BuildRelationship(ForeignKeyInfo fk, TableInfo? child) => new()
+    public static RelationshipEntry BuildRelationship(ForeignKeyInfo fk, TableInfo? child, Func<string, string>? scrub = null) => new()
     {
         Name = fk.Name,
         From = End(fk.Schema, fk.Table, fk.Columns),
@@ -222,7 +238,7 @@ public static partial class DocumentBuilder
         IsEnabled = !fk.IsDisabled,
         IsTrusted = !fk.IsNotTrusted,
         IsSelfReference = fk.Schema == fk.ReferencedSchema && fk.Table == fk.ReferencedTable,
-        Description = fk.Description,
+        Description = scrub.Scrub(fk.Description),
         Derived = DeriveRelationship(fk, child),
     };
 
@@ -237,11 +253,11 @@ public static partial class DocumentBuilder
     private static RelationshipEnd End(string schema, string table, List<string> columns) =>
         new(schema, table, $"{schema}.{table}", columns);
 
-    private static KeyEntry Key(KeyConstraintInfo k) => new()
+    private static KeyEntry Key(KeyConstraintInfo k, Func<string, string>? scrub) => new()
     {
         Name = k.Name,
         Columns = k.Columns,
         IsClustered = k.IsClustered,
-        Description = k.Description,
+        Description = scrub.Scrub(k.Description),
     };
 }

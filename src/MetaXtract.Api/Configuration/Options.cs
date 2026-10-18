@@ -40,20 +40,49 @@ public sealed class DocumentationOptions
 {
     public const string SectionName = "Documentation";
 
-    /// <summary>Output folder. Relative paths are resolved against the application content root.</summary>
-    public string OutputDirectory { get; set; } = "data/extracted";
+    /// <summary>Replaced in <see cref="OutputDirectory"/> and <see cref="CatalogDirectory"/> by the configured database name.</summary>
+    public const string DatabasePlaceholder = "{database}";
+
+    /// <summary>
+    /// Output folder. Relative paths are resolved against the application content root. "{database}" is
+    /// replaced by the database name from the connection string, so each database gets its own folder.
+    /// </summary>
+    public string OutputDirectory { get; set; } = "data/{database}/extracted";
 
     /// <summary>
     /// Folder of the AI documentation written by Generate-Docs (read-only for the app). Relative paths are
-    /// resolved against the application content root.
+    /// resolved against the application content root; "{database}" works as in <see cref="OutputDirectory"/>.
     /// </summary>
-    public string CatalogDirectory { get; set; } = "data/catalog";
+    public string CatalogDirectory { get; set; } = "data/{database}/catalog";
 
     /// <summary>Include trigger source code in table JSON.</summary>
     public bool IncludeModuleDefinitions { get; set; } = true;
 
     /// <summary>Delete files of tables that no longer exist (only after a fully successful run).</summary>
     public bool RemoveStaleFiles { get; set; } = true;
+
+    /// <summary>
+    /// Full path of a configured folder: <see cref="DatabasePlaceholder"/> becomes <paramref name="database"/> as a
+    /// folder name (see <see cref="DatabaseFolderName"/>), then relative paths are resolved against <paramref name="contentRoot"/>.
+    /// </summary>
+    public static string ResolveDirectory(string configured, string contentRoot, string? database) =>
+        Path.GetFullPath(Path.Combine(contentRoot,
+            configured.Replace(DatabasePlaceholder, DatabaseFolderName(database), StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>A database name as one folder name: invalid characters become '_'; "default" when there is no name.</summary>
+    public static string DatabaseFolderName(string? database)
+    {
+        var safe = ReplaceInvalidFileNameChars((database ?? "").Trim()).Trim('.', ' ');
+        return safe.Length == 0 ? "default" : safe;
+    }
+
+    /// <summary>Characters invalid in a file name on Windows, rejected on every OS so folders stay portable.</summary>
+    private static readonly char[] InvalidFileNameChars =
+        [.. Path.GetInvalidFileNameChars(), '<', '>', ':', '"', '/', '\\', '|', '?', '*'];
+
+    /// <summary>Replaces characters that are invalid in a file name, and control characters, with '_'.</summary>
+    public static string ReplaceInvalidFileNameChars(string name) =>
+        new(name.Select(ch => InvalidFileNameChars.Contains(ch) || char.IsControl(ch) ? '_' : ch).ToArray());
 }
 
 /// <summary>Bound from the "Sampling" section.</summary>

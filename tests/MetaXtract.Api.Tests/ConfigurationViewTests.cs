@@ -104,6 +104,7 @@ public sealed class DocumentStoreFileAccessTests : IDisposable
         File.WriteAllText(Path.Combine(_root, "db2", "sibling.json"), "{}");
 
         _store = new DocumentStore(Microsoft.Extensions.Options.Options.Create(new DocumentationOptions { OutputDirectory = "db" }),
+            Microsoft.Extensions.Options.Options.Create(new DatabaseOptions()),
             new TestEnvironment(_root), NullLogger<DocumentStore>.Instance);
     }
 

@@ -47,6 +47,7 @@ public sealed class AiDocsController(AiDocumentation aiDocs, DocumentStore store
             agents = installed.Where(a => a.Supported).Select(a => new { a.Command, a.Name, a.Tested }),
             unsupportedAgents = installed.Where(a => !a.Supported).Select(a => new { a.Command, a.Name }),
             scriptPath = aiDocs.ScriptPath,
+            databaseFolder = aiDocs.DatabaseFolder,
             promptAvailable = aiDocs.PromptPath is not null,
         });
     }
@@ -59,8 +60,8 @@ public sealed class AiDocsController(AiDocumentation aiDocs, DocumentStore store
 
     /// <summary>One catalog file by its path from GET /files.</summary>
     /// <remarks>
-    /// Markdown documents can contain sanitized sample rows, so they need role MetaXtract.DataReader like the
-    /// *.data.json files; UI data (JSON) holds no sample values.
+    /// Requires role MetaXtract.DataReader for every catalog file: an AI agent wrote them, so Markdown and
+    /// JSON alike may contain sample values from the *.data.json files.
     /// </remarks>
     [HttpGet("files/content")]
     [Authorize(Policy = AuthPolicies.ReadMetadata)]
@@ -69,41 +70,50 @@ public sealed class AiDocsController(AiDocumentation aiDocs, DocumentStore store
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> FileContent([FromQuery] string path, [FromServices] IAuthorizationService authorization)
     {
+        if (!await CanReadDataAsync(authorization))
+            return DataReaderRequired();
+
         var fullPath = aiDocs.GetCatalogFilePath(path);
         if (fullPath is null)
             return Problem($"File '{path}' was not found in the AI documentation folder.", statusCode: StatusCodes.Status404NotFound, title: "Document not found");
 
         var isMarkdown = fullPath.EndsWith(".md", StringComparison.OrdinalIgnoreCase);
-        if (isMarkdown && !(await authorization.AuthorizeAsync(User, AuthPolicies.ReadData)).Succeeded)
-            return Problem("Your account is not allowed to view sample data, which the AI documents contain.",
-                statusCode: StatusCodes.Status403Forbidden, title: "Data reader role required");
-
-        return PhysicalFile(fullPath, isMarkdown ? "text/markdown; charset=utf-8" : "application/json; charset=utf-8", Path.GetFileName(fullPath));
+        return this.SharedFile(fullPath, isMarkdown ? "text/markdown; charset=utf-8" : "application/json; charset=utf-8", Path.GetFileName(fullPath));
     }
 
-    /// <summary>All AI documentation files as one zip.</summary>
+    /// <summary>All AI documentation files as one zip, inside a catalog/ folder (catalog/tables/..., catalog/documentation/...).</summary>
     /// <remarks>
-    /// Markdown documents are only included for role MetaXtract.DataReader; the number left out is in the
-    /// X-MetaXtract-Skipped response header.
+    /// Requires role MetaXtract.DataReader, like each catalog file. The X-MetaXtract-Skipped response header
+    /// is kept for symmetry with the extracted-files zip and is always 0 here.
     /// </remarks>
     [HttpGet("files/archive")]
     [Authorize(Policy = AuthPolicies.ReadMetadata)]
     [Produces("application/zip")]
     [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> FileArchive([FromServices] IAuthorizationService authorization, CancellationToken ct)
     {
+        if (!await CanReadDataAsync(authorization))
+            return DataReaderRequired();
+
         var files = aiDocs.ListCatalogFiles();
         if (files.Count == 0)
             return Problem("No AI documentation has been generated yet. Run Generate-Docs first.", statusCode: StatusCodes.Status404NotFound, title: "Not generated");
 
-        var includeMarkdown = (await authorization.AuthorizeAsync(User, AuthPolicies.ReadData)).Succeeded;
-        var (zip, skipped) = await Storage.FileArchive.CreateAsync(
-            files.Select(f => (f.Path, aiDocs.GetCatalogFilePath(f.Path))),
-            path => includeMarkdown || !path.EndsWith(".md", StringComparison.OrdinalIgnoreCase), ct);
-        Response.Headers[Storage.FileArchive.SkippedHeader] = skipped.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        return File(zip, "application/zip", Storage.FileArchive.NameFor(aiDocs.CatalogPath));
+        return await this.ZipAsync(files.Select(f => (CatalogEntryName(f.Path), aiDocs.GetCatalogFilePath(f.Path))), _ => true,
+            Storage.FileArchive.NameFor(aiDocs.DatabaseFolder, aiDocs.CatalogPath), ct);
     }
+
+    /// <summary>Path of a catalog file inside the zip: everything sits in a catalog/ folder.</summary>
+    public static string CatalogEntryName(string relativePath) => "catalog/" + relativePath;
+
+    private async Task<bool> CanReadDataAsync(IAuthorizationService authorization) =>
+        (await authorization.AuthorizeAsync(User, AuthPolicies.ReadData)).Succeeded;
+
+    private ObjectResult DataReaderRequired() => Problem(
+        "Your account is not allowed to view sample data, which the AI documentation may contain.",
+        statusCode: StatusCodes.Status403Forbidden, title: "Data reader role required");
 
     /// <summary>The AI documentation prompt (Markdown), exactly as Generate-Docs gives it to the agent.</summary>
     [HttpGet("prompt")]
@@ -116,6 +126,6 @@ public sealed class AiDocsController(AiDocumentation aiDocs, DocumentStore store
         var path = aiDocs.PromptPath;
         return path is null
             ? Problem($"{AiDocumentation.PromptFileName} was not found next to MetaXtract.", statusCode: StatusCodes.Status404NotFound, title: "Prompt not found")
-            : PhysicalFile(path, "text/markdown; charset=utf-8");
+            : this.SharedFile(path, "text/markdown; charset=utf-8");
     }
 }

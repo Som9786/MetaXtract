@@ -66,7 +66,21 @@ public sealed partial class PostgreSqlProvider(
         return $"SELECT {select} FROM {from}{order} LIMIT @maxRows";
     }
 
-    public override async Task<CatalogSnapshot> ReadCatalogAsync(CancellationToken ct)
+    /// <summary>
+    /// Row count and its source from pg_class.reltuples. A negative value (-1: never vacuumed or analyzed,
+    /// PostgreSQL 14+) means the size is unknown, not empty.
+    /// </summary>
+    public static (long RowCount, string Source) FromReltuples(long reltuples) =>
+        reltuples < 0 ? (0, TableInfo.UnknownRowCountSource) : (reltuples, "estimate:pg_class.reltuples");
+
+    /// <summary>
+    /// Whether a table gets an exact COUNT(*): only when <paramref name="countRows"/> (a generation run), and then
+    /// when Database:ExactRowCounts is set, the size is unknown, or the estimate is small enough to count cheaply.
+    /// </summary>
+    public static bool NeedsExactCount(TableInfo table, bool countRows, bool exactRowCounts) =>
+        countRows && (exactRowCounts || !table.RowCountKnown || table.RowCount < ExactCountBelowEstimate);
+
+    public override async Task<CatalogSnapshot> ReadCatalogAsync(bool countRows, CancellationToken ct)
     {
         return await WithReadOnlyConnectionAsync(async (conn, tx) =>
         {
@@ -93,15 +107,19 @@ public sealed partial class PostgreSqlProvider(
                 Description = r.StrOrNull("description"),
             }, ct);
 
-            var tables = await QueryAsync(conn, tx, Sql.Tables, r => new TableInfo
+            var tables = await QueryAsync(conn, tx, Sql.Tables, r =>
             {
-                ObjectId = r.Str("oid"),
-                Schema = r.Str("schema_name"),
-                Name = r.Str("name"),
-                RowCount = r.Long("row_estimate"),
-                RowCountSource = "estimate:pg_class.reltuples",
-                IsPartitioned = r.Str("relkind") == "p",
-                Description = r.StrOrNull("description"),
+                var (rowCount, rowCountSource) = FromReltuples(r.Long("row_estimate"));
+                return new TableInfo
+                {
+                    ObjectId = r.Str("oid"),
+                    Schema = r.Str("schema_name"),
+                    Name = r.Str("name"),
+                    RowCount = rowCount,
+                    RowCountSource = rowCountSource,
+                    IsPartitioned = r.Str("relkind") == "p",
+                    Description = r.StrOrNull("description"),
+                };
             }, ct);
             var byId = tables.ToDictionary(t => t.ObjectId);
 
@@ -237,7 +255,7 @@ public sealed partial class PostgreSqlProvider(
                 Description = r.StrOrNull("description"),
             }, ct);
 
-            foreach (var table in tables.Where(t => Options.ExactRowCounts || t.RowCount < ExactCountBelowEstimate))
+            foreach (var table in tables.Where(t => NeedsExactCount(t, countRows, Options.ExactRowCounts)))
             {
                 table.RowCount = await CountRowsAsync(conn, tx, table, ct);
                 table.RowCountSource = "exact:COUNT(*)";
@@ -358,7 +376,7 @@ public sealed partial class PostgreSqlProvider(
 
         public const string Tables = $"""
             SELECT c.oid::bigint::text AS oid, n.nspname AS schema_name, c.relname AS name,
-                   GREATEST(c.reltuples, 0)::bigint AS row_estimate, c.relkind::text AS relkind,
+                   c.reltuples::bigint AS row_estimate, c.relkind::text AS relkind,
                    obj_description(c.oid, 'pg_class') AS description
             FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace

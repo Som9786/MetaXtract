@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Options;
 using MetaXtract.Api.Configuration;
+using MetaXtract.Api.Database;
 using MetaXtract.Api.Documentation;
 
 namespace MetaXtract.Api.Storage;
@@ -25,28 +26,39 @@ public sealed class DocumentStore
 {
     public const string DatabaseFileName = "database.json";
 
-    private static readonly char[] InvalidFileNameChars =
-        [.. Path.GetInvalidFileNameChars(), '<', '>', ':', '"', '/', '\\', '|', '?', '*'];
+    /// <summary>Attempts at replacing a file that a reader has open (Windows refuses the rename meanwhile).</summary>
+    public const int ReplaceAttempts = 5;
 
     private readonly ILogger<DocumentStore> _logger;
-    private (DateTime LastWriteUtc, DatabaseIndex Index)? _indexCache;
+    private IndexCache? _indexCache;
 
-    public DocumentStore(IOptions<DocumentationOptions> options, IHostEnvironment environment, ILogger<DocumentStore> logger)
+    private sealed record IndexCache(DateTime LastWriteUtc, DatabaseIndex Index);
+
+    public DocumentStore(IOptions<DocumentationOptions> options, IOptions<DatabaseOptions> database, IHostEnvironment environment, ILogger<DocumentStore> logger)
     {
         _logger = logger;
-        DirectoryPath = Path.GetFullPath(Path.Combine(environment.ContentRootPath, options.Value.OutputDirectory));
+        var name = ConnectionDescription.Describe(database.Value).Database;
+        DatabaseFolder = DocumentationOptions.DatabaseFolderName(name);
+        DirectoryPath = DocumentationOptions.ResolveDirectory(options.Value.OutputDirectory, environment.ContentRootPath, name);
     }
 
     public string DirectoryPath { get; }
 
+    /// <summary>The configured database as a folder name (what "{database}" in the folder settings becomes).</summary>
+    public string DatabaseFolder { get; }
+
     public static string SchemaFileName(string schema, string table) => $"{Safe(schema)}.{Safe(table)}.json";
     public static string DataFileName(string schema, string table) => $"{Safe(schema)}.{Safe(table)}.data.json";
 
-    private static string Safe(string name)
-    {
-        var chars = name.Select(ch => InvalidFileNameChars.Contains(ch) || char.IsControl(ch) ? '_' : ch).ToArray();
-        return new string(chars).TrimEnd('.', ' ');
-    }
+    private static string Safe(string name) =>
+        DocumentationOptions.ReplaceInvalidFileNameChars(name).TrimEnd('.', ' ');
+
+    /// <summary>
+    /// Opens a file for reading without blocking writers: the atomic replace (rename over the file) and
+    /// deletes still work while it is being read or downloaded.
+    /// </summary>
+    public static FileStream OpenShared(string path) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 64 * 1024, useAsync: true);
 
     public async Task WriteAsync<T>(string fileName, T document, CancellationToken ct)
     {
@@ -57,12 +69,37 @@ public sealed class DocumentStore
         {
             await using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true))
                 await JsonSerializer.SerializeAsync(stream, document, JsonDefaults.Options, ct);
-            File.Move(temp, target, overwrite: true);
+            await ReplaceAsync(temp, target, ct);
         }
         catch
         {
             TryDelete(temp);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Renames <paramref name="source"/> over <paramref name="target"/>, retrying with a short backoff while
+    /// another process (an editor, antivirus, a reader without FileShare.Delete) holds the target open.
+    /// </summary>
+    public static async Task ReplaceAsync(string source, string target, CancellationToken ct, int attempts = ReplaceAttempts)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                // File.Replace (ReplaceFile on Windows) works while readers hold the target open with
+                // FileShare.Delete (see OpenShared); File.Move refuses any open target on Windows.
+                if (File.Exists(target))
+                    File.Replace(source, target, destinationBackupFileName: null, ignoreMetadataErrors: true);
+                else
+                    File.Move(source, target);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < attempts)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(50 * (1 << (attempt - 1))), ct);
+            }
         }
     }
 
@@ -137,16 +174,17 @@ public sealed class DocumentStore
         if (path is null)
             return null;
 
+        // The cache is an immutable record swapped as one reference, so concurrent requests never see a torn value.
         var lastWrite = File.GetLastWriteTimeUtc(path);
-        if (_indexCache is { } cached && cached.LastWriteUtc == lastWrite)
+        if (Volatile.Read(ref _indexCache) is { } cached && cached.LastWriteUtc == lastWrite)
             return cached.Index;
 
         try
         {
-            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, useAsync: true);
+            await using var stream = OpenShared(path);
             var index = await JsonSerializer.DeserializeAsync<DatabaseIndex>(stream, JsonDefaults.Options, ct)
                         ?? throw new JsonException("database.json is empty");
-            _indexCache = (lastWrite, index);
+            Volatile.Write(ref _indexCache, new IndexCache(lastWrite, index));
             return index;
         }
         catch (JsonException ex)

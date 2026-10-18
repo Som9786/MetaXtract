@@ -72,7 +72,7 @@ public sealed class SqlServerProvider(
         return $"SELECT TOP (@maxRows) {select} FROM {from}{order}";
     }
 
-    public override async Task<CatalogSnapshot> ReadCatalogAsync(CancellationToken ct)
+    public override async Task<CatalogSnapshot> ReadCatalogAsync(bool countRows, CancellationToken ct)
     {
         return await WithReadOnlyConnectionAsync(async (conn, tx) =>
         {
@@ -303,7 +303,7 @@ public sealed class SqlServerProvider(
                 Description = Desc(1, r.Str("object_id")),
             }, ct);
 
-            if (Options.ExactRowCounts)
+            if (countRows && Options.ExactRowCounts)
             {
                 foreach (var table in tables)
                 {

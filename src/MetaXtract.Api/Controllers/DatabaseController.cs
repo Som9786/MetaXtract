@@ -52,6 +52,7 @@ public sealed class DatabaseController(
             database = connection.Database,
             outputDirectory = store.DirectoryPath,
             isGenerating = generator.IsRunning,
+            progress = generator.Progress,
             hasGeneratedFiles = index is not null,
             generatedAtUtc = index?.Meta?.GeneratedAtUtc,
             generationRunId = index?.Meta?.GenerationRunId,
@@ -120,7 +121,7 @@ public sealed class DatabaseController(
         if (IsSampleData(fullPath) && !await CanReadDataAsync())
             return DataReaderRequired();
 
-        return PhysicalFile(fullPath, contentType, Path.GetFileName(fullPath));
+        return this.SharedFile(fullPath, contentType, Path.GetFileName(fullPath));
     }
 
     /// <summary>Downloads all generated files as one zip.</summary>
@@ -140,10 +141,8 @@ public sealed class DatabaseController(
             return NotGenerated();
 
         var includeData = await CanReadDataAsync();
-        var (zip, skipped) = await Storage.FileArchive.CreateAsync(
-            files.Select(f => (f.Path, store.GetListedFilePath(f.Path))), path => includeData || !IsSampleData(path), ct);
-        Response.Headers[Storage.FileArchive.SkippedHeader] = skipped.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        return File(zip, "application/zip", Storage.FileArchive.NameFor(store.DirectoryPath));
+        return await this.ZipAsync(files.Select(f => (f.Path, store.GetListedFilePath(f.Path))), path => includeData || !IsSampleData(path),
+            Storage.FileArchive.NameFor(store.DatabaseFolder, store.DirectoryPath), ct);
     }
 
     private static bool IsSampleData(string path) => path.EndsWith(".data.json", StringComparison.OrdinalIgnoreCase);
@@ -212,7 +211,7 @@ public sealed class DatabaseController(
             {
                 count = tables.Count,
                 totalRows = tables.Sum(t => t.RowCount),
-                tables = tables.Select(t => new { t.Schema, t.Name, t.FullName, t.RowCount, t.ColumnCount, documented = documented.Contains(t.FullName) }),
+                tables = tables.Select(t => new { t.Schema, t.Name, t.FullName, t.RowCount, t.RowCountKnown, t.ColumnCount, documented = documented.Contains(t.FullName) }),
             });
         }
         catch (DatabaseExtractionException ex)
@@ -292,7 +291,7 @@ public sealed class DatabaseController(
                 ? NotGenerated()
                 : Problem($"File '{fileName}' has not been generated.", statusCode: StatusCodes.Status404NotFound, title: "Document not found");
         }
-        return PhysicalFile(path, "application/json; charset=utf-8");
+        return this.SharedFile(path, "application/json; charset=utf-8");
     }
 
     private ObjectResult NotGenerated() => Problem(

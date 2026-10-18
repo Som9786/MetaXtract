@@ -25,7 +25,7 @@ public abstract class RelationalDatabaseProvider(DatabaseOptions options, Sampli
     protected abstract string LengthExpression(string expression);
     protected abstract string TotalCountExpression { get; }
 
-    public abstract Task<CatalogSnapshot> ReadCatalogAsync(CancellationToken cancellationToken);
+    public abstract Task<CatalogSnapshot> ReadCatalogAsync(bool countRows, CancellationToken cancellationToken);
 
     protected string QualifiedName(TableInfo table) => $"{Quote(table.Schema)}.{Quote(table.Name)}";
 

@@ -1,19 +1,26 @@
 <#
 .SYNOPSIS
-    Generates the AI documentation (data\catalog) from the MetaXtract export (data\extracted) with an AI
-    coding agent installed on this machine, then checks the result.
+    Generates the AI documentation (data\{database}\catalog) from the MetaXtract export
+    (data\{database}\extracted) with an AI coding agent installed on this machine, then checks the result.
 .DESCRIPTION
     Shows the supported agents that are installed (arrow keys + Enter), runs the chosen one without
-    interaction on AI-DOCUMENTATION-PROMPT.md, and validates data\catalog: expected files, JSON format,
-    coverage of every table and column, consistency, links and privacy. Fails if the agent changed
-    anything outside data\catalog or changed the export.
+    interaction on AI-DOCUMENTATION-PROMPT.md, and validates data\{database}\catalog: expected files, JSON
+    format, coverage of every table and column, consistency, links and privacy. Fails if the agent changed
+    anything outside that catalog folder or changed the export.
+
+    Each database has its own folder under data\. With one database there, it is used; with several,
+    choose one with -Database (the MetaXtract page shows the full command).
 
     Works from the repository (scripts\Generate-Docs.ps1) and from a published package (Generate-Docs.ps1
     next to MetaXtract.Api.exe). The export and prompt are sent to the chosen agent's provider.
+
+    Claude Code (tested) may only read the prompt, data\{database}\extracted and data\{database}\catalog, and
+    only write data\{database}\catalog. The other agents are untested here and run with broader rights (Codex:
+    the whole folder, including appsettings.json); they need -AllowUntested.
 .EXAMPLE
     .\Generate-Docs.ps1
 .EXAMPLE
-    .\Generate-Docs.ps1 -Agent claude
+    .\Generate-Docs.ps1 -Database SEH_Intelligence_Demo -Agent claude
 .EXAMPLE
     .\Generate-Docs.ps1 -List
 #>
@@ -21,12 +28,17 @@
 param(
     # Skip the menu and use this agent command (for example claude or codex).
     [string]$Agent,
+    # The database folder under data\ (data\<Database>\extracted). Needed when several databases have a snapshot.
+    [string]$Database,
     # Only list the agents found on this machine.
     [switch]$List,
-    # Only validate the existing data\catalog.
+    # Only validate the existing data\{database}\catalog.
     [switch]$CheckOnly,
     # Do not ask for confirmation before sending the export to the agent.
     [switch]$Yes,
+    # Allow agents not tested with this script (codex, gemini, qwen, copilot, cursor-agent, opencode).
+    # They run with broader rights than Claude Code here (for example the whole folder, including appsettings.json).
+    [switch]$AllowUntested,
     [switch]$NoPause
 )
 
@@ -35,27 +47,70 @@ $ErrorActionPreference = 'Stop'
 # ---- Locations: repository (script in scripts\) or package (script next to the exe) ----
 $root = @($PSScriptRoot, (Split-Path $PSScriptRoot -Parent)) |
     Where-Object { Test-Path (Join-Path $_ 'AI-DOCUMENTATION-PROMPT.md') } | Select-Object -First 1
-$extracted = if ($root) { Join-Path $root 'data\extracted' }
-$catalog = if ($root) { Join-Path $root 'data\catalog' }
+# Set by Select-Database: data\{database}\extracted (input) and data\{database}\catalog (output).
+$dbFolder = $null
+$extracted = $null
+$catalog = $null
+$catalogLabel = 'data\{database}\catalog'
 $stateFile = Join-Path $env:LOCALAPPDATA 'MetaXtract\generate-docs.json'
 
-# The instruction given to every agent. No double quotes: it is passed on stdin or as one argument.
-$instruction = @'
+# The instruction given to every agent, for one database folder. No double quotes: it is passed on stdin
+# or as one argument.
+function Get-Instruction([string]$folder) {
+    $in = "data/$folder/extracted/"
+    $out = "data/$folder/catalog/"
+    @"
 Follow AI-DOCUMENTATION-PROMPT.md in the current folder exactly and completely.
-Read the prompt and the files in data/extracted/ only; do not use any other knowledge or files.
-Write the output only to data/catalog/ (create it if needed; replace files from an earlier run).
-Do not create, change or delete any file outside data/catalog/, and never change data/extracted/.
+In the prompt, {database} is ${folder}: the input folder is $in and the output folder is $out.
+Read the prompt and the files in $in only; do not use any other knowledge or files.
+Write the output only to $out (create it if needed; replace files from an earlier run).
+Do not create, change or delete any file outside $out, and never change $in.
 Do not ask questions; there is nobody to answer. Finish with a short summary of what you wrote.
-'@
+"@
+}
+
+# The database folder: -Database, or the only folder under data\ that has a snapshot.
+function Select-Database {
+    $dataDir = Join-Path $root 'data'
+    $available = @(Get-ChildItem $dataDir -Directory -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path (Join-Path $_.FullName 'extracted\database.json') } | ForEach-Object Name)
+    $folder = $Database
+    if (-not $folder) {
+        if ($available.Count -eq 0) { throw 'No snapshot was found in data\{database}\extracted. Generate a snapshot in MetaXtract first.' }
+        if ($available.Count -gt 1) { throw "Several databases have a snapshot: $($available -join ', '). Choose one with -Database <name>." }
+        $folder = $available[0]
+    } elseif ($available -notcontains $folder) {
+        $list = if ($available.Count) { " Snapshots found: $($available -join ', ')." } else { '' }
+        throw "data\$folder\extracted\database.json was not found. Generate a snapshot in MetaXtract first.$list"
+    }
+    $script:dbFolder = $folder
+    $script:extracted = Join-Path $dataDir "$folder\extracted"
+    $script:catalog = Join-Path $dataDir "$folder\catalog"
+    $script:catalogLabel = "data\$folder\catalog"
+    $script:instruction = Get-Instruction $folder
+}
 
 # ---- Supported agents: how to run each one without interaction ----
 # Tested = verified with this script. Others follow the agent's documented non-interactive mode.
 $agents = @(
     [pscustomobject]@{ Command = 'claude'; Name = 'Claude Code'; Tested = $true; Stdin = $true; Args = {
+        # Each rule is a separate argument, so a database folder name with spaces stays one rule.
+        # dontAsk denies everything not allowed here. Read(path) rules also apply to Glob and Grep;
+        # Edit(path) rules cover every file-writing tool, so nothing outside the catalog can be written.
         @('-p', '--permission-mode', 'dontAsk', '--no-session-persistence',
-          # Edit(path) rules cover every file-writing tool; nothing else may write.
-          '--allowedTools', 'Read Glob Grep Edit(./data/catalog/**)',
-          '--disallowedTools', 'Bash PowerShell WebFetch WebSearch') } }
+          '--allowedTools',
+            'Read(./AI-DOCUMENTATION-PROMPT.md)',
+            "Read(./data/$dbFolder/extracted/**)",
+            "Read(./data/$dbFolder/catalog/**)",
+            'Glob', 'Grep',
+            "Edit(./data/$dbFolder/catalog/**)",
+          '--disallowedTools',
+            'Bash', 'PowerShell', 'WebFetch', 'WebSearch',
+            # Secrets and repository internals stay unreadable even through Glob/Grep (deny wins over allow).
+            'Read(**/appsettings*.json)', 'Read(./.git/**)', 'Read(./.claude/**)', 'Read(./src/**)', 'Read(./tests/**)'
+            # Other databases' exports and catalogs.
+            @(Get-ChildItem (Join-Path $root 'data') -Directory -ErrorAction SilentlyContinue |
+                Where-Object Name -ne $dbFolder | ForEach-Object { "Read(./data/$($_.Name)/**)" })) } }
     [pscustomobject]@{ Command = 'codex'; Name = 'Codex CLI'; Tested = $false; Stdin = $true; Args = {
         @('exec', '--sandbox', 'workspace-write', '--skip-git-repo-check', '--ephemeral', '--color', 'never', '-') } }
     [pscustomobject]@{ Command = 'gemini'; Name = 'Gemini CLI'; Tested = $false; Stdin = $false; Args = {
@@ -104,7 +159,7 @@ function Save-State([string]$agentCommand) {
 }
 
 function Show-Menu($items, $unsupported, [int]$selected) {
-    $label = { param($i) "{0}  ({1}){2}" -f $i.Command, $i.Name, $(if ($i.Tested) { '' } else { '  - untested' }) }
+    $label = { param($i) "{0}  ({1}){2}" -f $i.Command, $i.Name, $(if ($i.Tested) { '' } elseif ($AllowUntested) { '  - untested' } else { '  - untested, needs -AllowUntested' }) }
     $interactive = -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected
     Write-Host ''
     Write-Host '  Choose the AI agent to generate the documentation:' -ForegroundColor Cyan
@@ -147,12 +202,21 @@ function Show-Menu($items, $unsupported, [int]$selected) {
 }
 
 # ---- Snapshots to prove what changed ----
-$skipDirs = '\\(\.git|node_modules|bin|obj|publish|wwwroot|\.vs|\.claude|data\\catalog)(\\|$)'
 function Get-Snapshot {
+    # The chosen database's catalog is the agent's output; everything else must stay unchanged.
+    # Build output and package folders are skipped for speed. .claude is included; from .git (too big to scan
+    # whole) the parts an agent could abuse are included: hooks, info, config and the other top-level files.
+    $skipDirs = '\\(\.git|node_modules|bin|obj|publish|wwwroot|\.vs|' + [regex]::Escape("data\$dbFolder\catalog") + ')(\\|$)'
+    $files = @(Get-ChildItem $root -Recurse -File -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName.Substring($root.Length) -notmatch $skipDirs -and $_.Name -notlike '*.log' -and $_.Name -notlike 'generate-docs-*.txt' })
+    $git = Join-Path $root '.git'
+    if (Test-Path $git -PathType Container) {
+        # index, FETCH_HEAD and ORIG_HEAD change with ordinary git use (for example an editor refreshing status).
+        $files += @(Get-ChildItem $git -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin 'index', 'FETCH_HEAD', 'ORIG_HEAD' })
+        $files += @(Get-ChildItem (Join-Path $git 'hooks'), (Join-Path $git 'info') -Recurse -File -Force -ErrorAction SilentlyContinue)
+    }
     $map = @{}
-    Get-ChildItem $root -Recurse -File -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName.Substring($root.Length) -notmatch $skipDirs -and $_.Name -notlike '*.log' -and $_.Name -notlike 'generate-docs-*.txt' } |
-        ForEach-Object { $map[$_.FullName.Substring($root.Length + 1)] = "$($_.Length)|$($_.LastWriteTimeUtc.Ticks)" }
+    foreach ($f in $files) { $map[$f.FullName.Substring($root.Length + 1)] = "$($f.Length)|$($f.LastWriteTimeUtc.Ticks)" }
     $map
 }
 function Compare-Snapshot($before, $after) {
@@ -167,14 +231,14 @@ function Get-InputHashes {
     $h
 }
 
-# ---- Validation of data\catalog (the prompt's completion checks) ----
+# ---- Validation of data\{database}\catalog (the prompt's completion checks) ----
 function Test-Catalog {
     $problems = New-Object System.Collections.Generic.List[string]
     $ok = { param($cond, $msg) if (-not $cond) { $problems.Add($msg) } }
     $read = { param($p) Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json }
     $props = { param($o) ($o.PSObject.Properties.Name | Sort-Object) -join ',' }
 
-    if (-not (Test-Path $catalog)) { return @('data\catalog does not exist') }
+    if (-not (Test-Path $catalog)) { return @("$catalogLabel does not exist") }
     $src = & $read (Join-Path $extracted 'database.json')
     $srcTables = [ordered]@{}
     foreach ($t in $src.tables) { $srcTables[$t.fullName] = & $read (Join-Path $extracted $t.files.schema) }
@@ -304,14 +368,12 @@ function Invoke-Main {
         return 0
     }
 
-    if (-not (Test-Path (Join-Path $extracted 'database.json'))) {
-        throw 'data\extracted\database.json was not found. Generate a snapshot in MetaXtract first.'
-    }
+    Select-Database
 
     if ($CheckOnly) {
         $problems = @(Test-Catalog)
-        if ($problems.Count -eq 0) { Write-Host '  data\catalog passed all checks.' -ForegroundColor Green; return 0 }
-        Write-Host "  data\catalog has $($problems.Count) problem(s):" -ForegroundColor Red
+        if ($problems.Count -eq 0) { Write-Host "  $catalogLabel passed all checks." -ForegroundColor Green; return 0 }
+        Write-Host "  $catalogLabel has $($problems.Count) problem(s):" -ForegroundColor Red
         Write-Problems $problems
         return 1
     }
@@ -334,15 +396,21 @@ function Invoke-Main {
         $chosen = Show-Menu $found $unsupported $start
         if (-not $chosen) { Write-Host '  Cancelled.'; return 2 }
     }
+    if (-not $chosen.Tested -and -not $AllowUntested) {
+        throw ("{0} ({1}) is untested with this script and runs with broad rights (it can read or change files outside " +
+            "the catalog, such as appsettings.json). Use Claude Code, or run again with -AllowUntested to accept that.") -f $chosen.Command, $chosen.Name
+    }
     Save-State $chosen.Command
 
     $db = Get-Content (Join-Path $extracted 'database.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     Write-Host ''
     Write-Host ("  Agent:    {0} ({1}){2}" -f $chosen.Command, $chosen.Name, $(if ($chosen.Tested) { '' } else { ' - untested with this script' }))
     Write-Host ("  Database: {0} ({1} tables), export {2}" -f $db.database.name, @($db.tables).Count, $db.meta.generatedAtUtc)
-    Write-Host  '  Output:   data\catalog (replaced)'
+    Write-Host  "  Output:   $catalogLabel (replaced)"
     Write-Host  '  The export (structure and sanitized samples) and the prompt are sent to the agent''s provider.' -ForegroundColor Yellow
-    if (-not $Yes) {
+    if ($Yes) {
+        Write-Host '  [WARN] -Yes: not asking for confirmation; sample rows from the export are sent to the AI provider now.' -ForegroundColor Yellow
+    } else {
         $go = Read-Host '  Continue? (Y/n)'
         if ($go -and $go -notmatch '^(y|yes)$') { Write-Host '  Cancelled.'; return 2 }
     }
@@ -374,13 +442,13 @@ function Invoke-Main {
     $problems = @()
     if ($agentExit -ne 0) { $problems += "the agent exited with code $agentExit (see the log)" }
     $inputAfter = Get-InputHashes
-    foreach ($k in $inputBefore.Keys) { if ($inputAfter[$k] -ne $inputBefore[$k]) { $problems += "the export file data\extracted\$k was changed" } }
-    foreach ($c in @(Compare-Snapshot $snapshotBefore (Get-Snapshot))) { $problems += "file outside data\catalog was $c" }
+    foreach ($k in $inputBefore.Keys) { if ($inputAfter[$k] -ne $inputBefore[$k]) { $problems += "the export file data\$dbFolder\extracted\$k was changed" } }
+    foreach ($c in @(Compare-Snapshot $snapshotBefore (Get-Snapshot))) { $problems += "file outside $catalogLabel was $c" }
     $problems += @(Test-Catalog)
 
     "`r`nChecks: " + $(if ($problems.Count) { $problems -join "`r`n" } else { 'all passed' }) | Add-Content $log
     if ($problems.Count -eq 0) {
-        Write-Host '  Done: data\catalog was generated and passed all checks.' -ForegroundColor Green
+        Write-Host "  Done: $catalogLabel was generated and passed all checks." -ForegroundColor Green
         return 0
     }
     Write-Host "  The result has $($problems.Count) problem(s):" -ForegroundColor Red
@@ -389,7 +457,7 @@ function Invoke-Main {
         Write-Host '  Changed files are reported whoever changed them: generating a snapshot in MetaXtract or editing' -ForegroundColor Yellow
         Write-Host '  files while the agent runs also counts. If that was you, run again without doing so.' -ForegroundColor Yellow
     }
-    Write-Host '  Review data\catalog and the log, then run again or fix by hand.' -ForegroundColor Red
+    Write-Host "  Review $catalogLabel and the log, then run again or fix by hand." -ForegroundColor Red
     return 1
 }
 

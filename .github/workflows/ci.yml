@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/metaxtract-ui/package-lock.json
+
+      - name: Build backend
+        run: dotnet build MetaXtract.sln -c Release -nologo
+
+      - name: Test backend
+        run: dotnet test tests/MetaXtract.Api.Tests -c Release --no-build -nologo
+
+      - name: Install UI packages
+        working-directory: src/metaxtract-ui
+        run: npm ci --no-audit --no-fund
+
+      - name: Lint UI
+        working-directory: src/metaxtract-ui
+        run: npm run lint --if-present
+
+      - name: Test UI
+        working-directory: src/metaxtract-ui
+        run: npm test --if-present
+
+      - name: Build UI
+        working-directory: src/metaxtract-ui
+        run: npm run build

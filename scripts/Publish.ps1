@@ -16,10 +16,12 @@
 param(
     # Smaller package that requires the ASP.NET Core 9 runtime on the target machine.
     [switch]$FrameworkDependent,
-    # Copy the current data\extracted and data\catalog files into the package.
+    # Copy the current data\{database}\extracted and catalog folders into the package.
     [switch]$IncludeData,
     # Skip creating the zip file.
     [switch]$NoZip,
+    # Skip running the backend tests before packaging.
+    [switch]$SkipTests,
     [string]$Runtime = 'win-x64'
 )
 
@@ -40,6 +42,11 @@ function Invoke-Step([string]$Description, [scriptblock]$Command) {
 foreach ($tool in 'dotnet', 'npm') {
     if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "$tool was not found on this machine." }
 }
+
+# 0. Tests: a package is only built from code that passes them (-SkipTests to skip).
+$tests = Join-Path $root 'tests\MetaXtract.Api.Tests'
+if ($SkipTests) { Write-Host '==> Tests skipped (-SkipTests)' -ForegroundColor Yellow }
+elseif (Test-Path $tests) { Invoke-Step 'Run tests' { dotnet test $tests -nologo } }
 
 # 1. UI -> src\MetaXtract.Api\wwwroot (always rebuilt so the package has the current UI)
 Push-Location $web
@@ -74,15 +81,16 @@ Copy-Item (Join-Path $root 'DEPLOYMENT.md') (Join-Path $output 'README.md') -For
 # AI documentation: the prompt plus the script that runs an installed AI agent on it.
 Copy-Item (Join-Path $root 'AI-DOCUMENTATION-PROMPT.md') $output -Force
 foreach ($f in 'Generate-Docs.bat', 'Generate-Docs.ps1') { Copy-Item (Join-Path $PSScriptRoot $f) $output -Force }
-# data\extracted receives the generated files; data\catalog holds the AI documentation, if any.
-New-Item -ItemType Directory -Path (Join-Path $output 'data\extracted') -Force | Out-Null
+# data\{database}\extracted receives the generated files; data\{database}\catalog holds the AI documentation, if any.
+New-Item -ItemType Directory -Path (Join-Path $output 'data') -Force | Out-Null
 if ($IncludeData) {
-    foreach ($folder in 'data\extracted', 'data\catalog') {
-        $source = Join-Path $root $folder
-        if (Test-Path $source) {
-            $target = Join-Path $output $folder
-            New-Item -ItemType Directory -Path $target -Force | Out-Null
-            Copy-Item (Join-Path $source '*') $target -Recurse -Force
+    # Every database folder with its extracted and catalog subfolders.
+    $source = Join-Path $root 'data'
+    if (Test-Path $source) {
+        $included = @(Get-ChildItem $source -Directory)
+        $included | ForEach-Object { Copy-Item $_.FullName (Join-Path $output 'data') -Recurse -Force }
+        if ($included.Count) {
+            Write-Host "[WARN] -IncludeData: the package contains client sample data (sanitized sample rows) for: $($included.Name -join ', '). Share it only where that data may go." -ForegroundColor Yellow
         }
     }
 }
@@ -98,4 +106,5 @@ $sizeMb = [math]::Round(((Get-ChildItem $output -Recurse -File | Measure-Object 
 Write-Host ''
 Write-Host "Package ready: $output ($sizeMb MB)" -ForegroundColor Green
 if (-not $NoZip) { Write-Host "Zip:           $zip ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB)" -ForegroundColor Green }
+if ($IncludeData) { Write-Host '[WARN] This package includes client sample data from data\ (-IncludeData).' -ForegroundColor Yellow }
 Write-Host 'Next: copy it to the target machine, edit appsettings.json, run Start.bat. See README.md.'

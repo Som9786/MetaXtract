@@ -37,7 +37,8 @@ echo Building backend...
 dotnet build "%API%" -nologo -v q || goto fail
 
 echo Starting MetaXtract on %URL% (log: %LOG%)...
-start "MetaXtract" /min cmd /c "dotnet run --project %API% --no-build --launch-profile http > %LOG% 2>&1"
+rem --urls makes the server listen on PORT (the same port the health check below uses), as Start.ps1 does.
+start "MetaXtract" /min cmd /c "dotnet run --project %API% --no-build --launch-profile http -- --urls %URL% > %LOG% 2>&1"
 
 echo Waiting for the backend to become ready...
 powershell -NoProfile -Command "for ($i = 0; $i -lt 90; $i++) { try { Invoke-WebRequest '%URL%/api/database/status' -UseBasicParsing -TimeoutSec 2 | Out-Null; exit 0 } catch { Start-Sleep -Seconds 1 } }; exit 1"

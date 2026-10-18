@@ -11,7 +11,12 @@ public interface IDatabaseProvider
     DatabaseProviderType ProviderType { get; }
 
     /// <summary>Reads schemas, tables, columns, keys, indexes, constraints, triggers and dependencies.</summary>
-    Task<CatalogSnapshot> ReadCatalogAsync(CancellationToken cancellationToken);
+    /// <param name="countRows">
+    /// True for a generation run: exact COUNT(*) where the provider uses it (Database:ExactRowCounts, small or
+    /// never-analyzed PostgreSQL tables). False for a quick table list: catalog counts / estimates only.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the catalog read.</param>
+    Task<CatalogSnapshot> ReadCatalogAsync(bool countRows, CancellationToken cancellationToken);
 
     /// <summary>Reads up to <see cref="SamplingPlan.MaxRows"/> rows of the given columns.</summary>
     Task<SampleResult> ReadSampleAsync(TableInfo table, SamplingPlan plan, IReadOnlyList<ColumnInfo> columns, CancellationToken cancellationToken);

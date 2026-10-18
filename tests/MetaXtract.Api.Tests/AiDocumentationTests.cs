@@ -10,8 +10,12 @@ public sealed class AiDocumentationTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "metaxtract-aidocs-" + Guid.NewGuid().ToString("N"));
 
-    private AiDocumentation NewService(string contentRoot, string catalog = "data/catalog") => new(
+    private AiDocumentation NewService(string contentRoot, string catalog = "data/catalog", string? database = null) => new(
         Microsoft.Extensions.Options.Options.Create(new DocumentationOptions { CatalogDirectory = catalog }),
+        Microsoft.Extensions.Options.Options.Create(new DatabaseOptions
+        {
+            ConnectionStrings = { ["SqlServer"] = database is null ? "Server=localhost" : $"Server=localhost;Database={database}" },
+        }),
         new TestEnvironment(contentRoot));
 
     private string Dir(params string[] parts)
@@ -50,11 +54,33 @@ public sealed class AiDocumentationTests : IDisposable
         File.WriteAllText(Path.Combine(repo, AiDocumentation.PromptFileName), "# prompt");
         File.WriteAllText(Path.Combine(Dir("repo", "scripts"), "Generate-Docs.bat"), "");
 
-        var service = NewService(api, "../../data/catalog");
+        var service = NewService(api, "../../data/{database}/catalog", "Sales");
 
         Assert.Equal(Path.Combine(repo, AiDocumentation.PromptFileName), service.PromptPath);
         Assert.Equal(Path.Combine(repo, "scripts", "Generate-Docs.bat"), service.ScriptPath);
-        Assert.Equal(Path.Combine(repo, "data", "catalog"), service.CatalogPath);
+        Assert.Equal(Path.Combine(repo, "data", "Sales", "catalog"), service.CatalogPath);
+        Assert.Equal("Sales", service.DatabaseFolder);
+    }
+
+    [Theory]
+    [InlineData("Sales", "Sales")]
+    [InlineData("Sales/2024:Q1", "Sales_2024_Q1")]
+    [InlineData("..", "default")]
+    [InlineData(" ", "default")]
+    [InlineData(null, "default")]
+    public void Database_name_becomes_one_safe_folder(string? database, string expected) =>
+        Assert.Equal(expected, DocumentationOptions.DatabaseFolderName(database));
+
+    [Fact]
+    public void Each_database_gets_its_own_folders()
+    {
+        var app = Dir("multi");
+        var sales = DocumentationOptions.ResolveDirectory("data/{database}/extracted", app, "Sales");
+        var hr = DocumentationOptions.ResolveDirectory("data/{database}/extracted", app, "HR");
+
+        Assert.Equal(Path.Combine(app, "data", "Sales", "extracted"), sales);
+        Assert.Equal(Path.Combine(app, "data", "HR", "extracted"), hr);
+        Assert.Equal(Path.Combine(app, "out"), DocumentationOptions.ResolveDirectory("out", app, "Sales"));
     }
 
     [Fact]
