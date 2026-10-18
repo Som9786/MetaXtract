@@ -642,7 +642,7 @@ function Workspace({
           <div className="intro">
             <div>
               <h1>Database snapshot workspace</h1>
-              <p className="lead">Extract metadata and sanitized sample data into AI-ready files.</p>
+              <p className="lead">Snapshot a database's structure and sanitized sample rows, then let an AI agent document it.</p>
               <nav className="quick-links" aria-label="Jump to section">
                 <button type="button" className="btn ghost small" onClick={() => scrollTo('generate')}>
                   Generate snapshot
@@ -717,9 +717,9 @@ function Workspace({
               <FilesCard
                 id="files"
                 title="Snapshot files"
-                hint={`The snapshot MetaXtract read from the database (data\\${dbFolder}\\extracted)`}
-                emptyTitle="No files yet"
-                emptyText="Generate a snapshot to extract the database metadata and sanitized samples."
+                hint={`Structure and sample-data files from the last snapshot · data\\${dbFolder}\\extracted`}
+                emptyTitle="No snapshot yet"
+                emptyText="Select Generate above to read the table structure and sanitized sample rows."
                 files={files}
                 isLocked={(f) => f.kind === 'tableData' && !mayViewData}
                 onPreview={(file) => setDialog({ kind: 'preview', file, source: 'snapshot' })}
@@ -730,9 +730,9 @@ function Workspace({
               <FilesCard
                 id="ai-files"
                 title="AI catalog files"
-                hint={`Business documentation and UI data written by the AI agent (data\\${dbFolder}\\catalog)`}
-                emptyTitle="No AI files yet"
-                emptyText="Run Generate-Docs (see AI documentation) to create the catalog from the snapshot."
+                hint={`Business documentation and UI data written by the AI agent · data\\${dbFolder}\\catalog`}
+                emptyTitle="No AI documentation yet"
+                emptyText="Run Generate-Docs (see the AI documentation card) to write it from the snapshot."
                 files={aiFiles}
                 // Every AI catalog file can contain sample values: the backend serves them only with the data permission.
                 isLocked={() => !mayViewData}
@@ -1098,7 +1098,7 @@ function GenerateCard(props: {
         : busy
           ? [true, 'Generating snapshot…', 'Reading table structure and sample rows. Large databases can take several minutes.']
           : !mayGenerate
-            ? [false, 'Your account cannot generate', 'You can view the files, but this account is not allowed to generate.']
+            ? [false, 'View only', 'You can browse and download files. Creating snapshots needs the Generate permission.']
             : [true, 'Ready to generate', 'Only the files of the tables you generate are replaced.'];
 
   const label = busy
@@ -1114,7 +1114,7 @@ function GenerateCard(props: {
       <div className="card-head">
         <div>
           <h2 id="generate-title">Generate snapshot</h2>
-          <p className="hint">Create metadata and sanitized sample-data files.</p>
+          <p className="hint">Reads each table's structure and a few sanitized sample rows into files.</p>
         </div>
       </div>
       <div className="card-body">
@@ -1126,7 +1126,7 @@ function GenerateCard(props: {
             <strong>{title}</strong>
             <p>{text}</p>
           </div>
-          {!ready && (
+          {online === false && (
             <button type="button" className="text-action" onClick={props.onHelp}>
               Setup help <Icon name="arrow" />
             </button>
@@ -1149,7 +1149,7 @@ function GenerateCard(props: {
         <PathBox label="Output folder" path={props.outputDirectory} onCopy={props.onCopy} />
         <div className="section-footer generate-footer">
           <span className="foot-info">
-            <Icon name="shield" /> Read-only access. Sample values are sanitized before they are written.
+            <Icon name="shield" /> Nothing in the database is changed. Sensitive values are masked or removed before anything is saved.
           </span>
           <button type="button" className="btn primary" disabled={!canGenerate} onClick={props.onGenerate}>
             <Icon name="play" />
@@ -1356,15 +1356,15 @@ function TableScope({
                   </div>
                 )}
                 <div className="picker-paste-foot">
-                  <span className="muted-text">One per line or comma-separated; schema optional when unique.</span>
+                  <span className="muted-text">One name per line or comma-separated. The schema can be left out when the name is unique.</span>
                   <button type="button" className="btn secondary small" onClick={applyPaste} disabled={disabled || !paste.trim()}>
                     Select these
                   </button>
                 </div>
               </details>
               <p className="muted-text picker-note">
-                Only the selected tables are read and rewritten; files of other tables stay as they are.
-                {selected.length === 0 && ' With nothing selected, Generate asks to confirm all tables.'}
+                Only the selected tables are read and their files replaced; other tables keep their files.
+                {selected.length === 0 && ' With nothing selected, Generate asks before reading all tables.'}
               </p>
             </>
           )}
@@ -1408,8 +1408,8 @@ function ConfirmAllDialog({
         <FormError error={`The tables could not be counted${error ? `: ${error}` : ''}. You can still generate all tables.`} />
       )}
       <p className="muted-text">
-        MetaXtract reads every table's structure and up to the configured number of sanitized sample rows, then rewrites all
-        files. Large databases can take several minutes. To limit the run, cancel and choose <em>Selected tables</em>.
+        Every table's structure and sanitized sample rows are read and all snapshot files are replaced. Large databases can
+        take several minutes. To read only some tables, cancel and choose <em>Selected tables</em>.
       </p>
       <div className="modal-foot">
         <button type="button" className="btn secondary" onClick={onCancel}>
@@ -1448,7 +1448,7 @@ function RunCard({
           </p>
           {selectedTables && (
             <p className="hint run-scope" title={selectedTables.join(', ')}>
-              Selected tables only: {selectedTables.join(', ')}. Other tables kept their earlier files.
+              Selected tables only: {selectedTables.join(', ')}. Other tables kept their files.
             </p>
           )}
         </div>
@@ -1459,7 +1459,7 @@ function RunCard({
           <Detail label="Tables" value={formatNumber(summary.tableCount)} />
           <Detail label="Schema files" value={formatNumber(summary.schemaFilesWritten)} />
           <Detail label="Data files" value={formatNumber(summary.dataFilesWritten)} />
-          <Detail label="Data files failed" value={formatNumber(summary.dataFilesFailed)} />
+          <Detail label="Failed data files" value={formatNumber(summary.dataFilesFailed)} />
           <Detail label="Duration" value={formatDuration(summary.durationMs)} />
           <Detail label="Issues" value={formatNumber(issues)} />
         </dl>
@@ -1516,30 +1516,30 @@ function AiDocsCard({
   const upToDate = docsDone && !c.outOfDate;
 
   const [tone, title, text] = !info
-    ? ['wait', online === false ? 'Backend is offline' : 'Checking…', 'The status appears when the backend responds.']
+    ? ['wait', online === false ? 'Not running' : 'Checking…', 'The status appears once MetaXtract responds.']
     : !snapshotDone
-      ? ['todo', 'Generate a snapshot first', 'The AI documentation is written from the snapshot files.']
+      ? ['todo', 'Snapshot needed', 'The AI documentation is written from the snapshot, so generate one first.']
       : !docsDone
-        ? ['todo', 'Not generated yet', 'Run Generate-Docs to write the business documentation.']
+        ? ['todo', 'Not generated yet', 'Run Generate-Docs below to write the business documentation.']
         : c.outOfDate
-          ? ['todo', 'Out of date', 'The snapshot is newer than the AI documentation. Run Generate-Docs again.']
+          ? ['todo', 'Out of date', 'The snapshot has changed since the documentation was written. Run Generate-Docs again.']
           : ['ok', 'Up to date', `${c.fileCount} files, listed under AI catalog files.`];
 
   // Step state: done, current (the next thing to do) or upcoming.
   const steps: { title: string; text: string; state: 'done' | 'current' | 'upcoming' }[] = [
     {
       title: 'Snapshot',
-      text: snapshotDone ? formatDateTime(info?.snapshot.generatedAtUtc) : 'Generate above',
+      text: snapshotDone ? formatDateTime(info?.snapshot.generatedAtUtc) : 'Use Generate above',
       state: snapshotDone ? 'done' : 'current',
     },
     {
       title: 'Generate-Docs',
-      text: docsDone ? formatDateTime(c.updatedUtc) : 'Run on this machine',
+      text: docsDone ? formatDateTime(c.updatedUtc) : 'Run the command below',
       state: upToDate ? 'done' : snapshotDone ? 'current' : 'upcoming',
     },
     {
       title: 'Checked',
-      text: upToDate ? 'Passed, up to date' : 'Script checks the result',
+      text: upToDate ? 'Passed, up to date' : 'Checked when Generate-Docs ends',
       state: upToDate ? 'done' : 'upcoming',
     },
   ];
@@ -1575,8 +1575,8 @@ function AiDocsCard({
 
         <div className="ai-run">
           <div className="ai-run-head">
-            <strong>Run on this machine</strong>
-            <span>Pick an agent with the arrow keys and Enter; wait for "passed all checks".</span>
+            <strong>Run in a terminal on this machine</strong>
+            <span>Choose an agent when asked and confirm, then wait for “passed all checks”.</span>
           </div>
           <div className="path-box command-box">
             <code title={command}>{command}</code>
@@ -1620,9 +1620,9 @@ function AiDocsCard({
           <div className="security-note">
             <Icon name="shield" />
             <span>
-              The snapshot (structure and sanitized sample rows; masked values stay masked) and the prompt are sent to the
-              chosen agent's provider, using the model configured for that agent on this machine. Make sure that is allowed
-              for this database.
+              The snapshot (structure and sanitized sample rows, with masked values still masked) and the prompt are sent to
+              the chosen agent's AI provider, using the model set up for that agent on this machine. Generate-Docs asks before
+              sending. Check that sharing this database with that provider is allowed.
             </span>
           </div>
           <PathBox label="AI documentation folder" path={c?.directory} onCopy={onCopy} />
@@ -1677,7 +1677,7 @@ function ConnectionCard({ status, config }: { status: BackendStatus | null; conf
       <div className="card-head">
         <div>
           <h2 id="source-title">Database connection</h2>
-          <p className="hint">Current settings (read-only)</p>
+          <p className="hint">From appsettings.json; change it there</p>
         </div>
       </div>
       <div className="card-body">
@@ -1998,12 +1998,12 @@ function ConfigurationDialog({ config, online, onClose }: { config: BackendConfi
   return (
     <Modal
       title="Configuration"
-      subtitle="Effective backend settings. Passwords and keys are never shown."
+      subtitle="The settings MetaXtract is running with. Passwords and keys are never shown."
       onClose={onClose}
       wide
     >
       {!config ? (
-        <p className="muted-text">{online === false ? 'The backend is offline.' : 'Loading configuration…'}</p>
+        <p className="muted-text">{online === false ? 'MetaXtract is not running.' : 'Loading configuration…'}</p>
       ) : (
         <>
           {c?.error && (
@@ -2029,12 +2029,12 @@ function ConfigurationDialog({ config, online, onClose }: { config: BackendConfi
             <Detail label="Excluded schemas" value={config.extraction.excludeSchemas.length ? config.extraction.excludeSchemas.join(', ') : 'None'} />
             <Detail label="Exact row counts (during snapshot)" value={yesNo(config.extraction.exactRowCounts)} />
             <Detail label="Trigger source code" value={yesNo(config.extraction.includeModuleDefinitions)} />
-            <Detail label="Remove stale files" value={yesNo(config.extraction.removeStaleFiles)} />
+            <Detail label="Delete files of removed tables" value={yesNo(config.extraction.removeStaleFiles)} />
           </ConfigSection>
           <ConfigSection title="Sampling">
             <Detail label="Rows per table" value={formatNumber(config.sampling.maxRowsPerTable)} />
             <Detail label="Max string length" value={formatNumber(config.sampling.maxStringLength)} />
-            <Detail label="Full profile up to" value={`${formatNumber(config.sampling.fullProfileMaxRows)} rows`} />
+            <Detail label="Full table profile up to" value={`${formatNumber(config.sampling.fullProfileMaxRows)} rows`} />
           </ConfigSection>
           <ConfigSection title="Sanitization">
             <Detail label="Free-text scrubbing" value={yesNo(config.sanitization.scrubFreeText)} />
