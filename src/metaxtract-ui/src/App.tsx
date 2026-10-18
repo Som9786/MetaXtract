@@ -335,7 +335,7 @@ function SignInForm({ configured, hint, onDone }: { configured: boolean; hint: s
     return (
       <div className="auth-card">
         <p className="eyebrow">
-          <Icon name="lock" style={{ width: 14, height: 14 }} /> SIGN IN
+          <Icon name="lock" /> SIGN IN
         </p>
         <h1>Set a password first</h1>
         <p className="lead">Nobody can sign in until a password is set for MetaXtract.</p>
@@ -358,7 +358,7 @@ function SignInForm({ configured, hint, onDone }: { configured: boolean; hint: s
   return (
     <form className="auth-card" onSubmit={(e) => void submit(e)}>
       <p className="eyebrow">
-        <Icon name="lock" style={{ width: 14, height: 14 }} /> SIGN IN
+        <Icon name="lock" /> SIGN IN
       </p>
       <h1>Sign in to MetaXtract</h1>
       <p className="lead">Use the user name and password from appsettings.json.</p>
