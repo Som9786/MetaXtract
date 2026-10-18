@@ -1,16 +1,16 @@
 @echo off
-rem Package script (scripts\Deploy-Start.bat in the repository; Publish copies it here as Start.bat).
-rem Starts MetaXtract from this published folder and opens the browser.
+rem Package script (scripts\Deploy-Start.bat in the repository; Publish copies it to the package's scripts\ as Start.bat).
+rem Starts MetaXtract from the package folder (one level up) and opens the browser.
 rem No .NET SDK or Node.js is needed. Port: 5277, or set METAXTRACT_PORT.
 setlocal
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 if "%METAXTRACT_PORT%"=="" (set "PORT=5277") else (set "PORT=%METAXTRACT_PORT%")
 set "URL=http://localhost:%PORT%"
 set "LOG=metaxtract.log"
 
 if not exist "MetaXtract.Api.exe" (
-  echo [ERROR] MetaXtract.Api.exe was not found next to Start.bat.
+  echo [ERROR] MetaXtract.Api.exe was not found in the package folder ^(one level above scripts\Start.bat^).
   goto fail
 )
 

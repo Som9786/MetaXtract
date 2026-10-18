@@ -1,16 +1,17 @@
 <#
 .SYNOPSIS
-    Stops MetaXtract started from this folder. Other copies and other programs are not affected.
-    Package script (scripts\Deploy-Stop.ps1 in the repository; Publish copies it here as Stop.ps1).
+    Stops MetaXtract started from this package. Other copies and other programs are not affected.
+    Package script (scripts\Deploy-Stop.ps1 in the repository; Publish copies it to the package's scripts\ as Stop.ps1).
 .DESCRIPTION
-    Stops MetaXtract.Api.exe processes whose path is in this folder and the console window that
-    started them. A different program listening on the port is reported, never stopped.
+    Stops MetaXtract.Api.exe processes whose path is the package folder (one level up) and the console
+    window that started them. A different program listening on the port is reported, never stopped.
 #>
 [CmdletBinding()]
 param([int]$Port = $(if ($env:METAXTRACT_PORT) { [int]$env:METAXTRACT_PORT } else { 5277 }))
 
 $ErrorActionPreference = 'Stop'
-$root = $PSScriptRoot.TrimEnd('\')
+# The package folder: this script is in its scripts\ subfolder.
+$root = (Split-Path $PSScriptRoot -Parent).TrimEnd('\')
 $exe = Join-Path $root 'MetaXtract.Api.exe'
 
 # MetaXtract from this folder: its exe, or the cmd window that runs it (Start.bat / Start.ps1).

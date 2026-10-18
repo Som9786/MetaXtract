@@ -3,8 +3,9 @@
     Builds a ready-to-run MetaXtract package for another machine (for example a VDI).
 .DESCRIPTION
     Builds the UI, publishes the backend in Release (self-contained by default, so the target needs
-    no .NET install), adds the scripts\Deploy-* files without the prefix (Deploy-Start.bat becomes
-    Start.bat) and DEPLOYMENT.md as README.md, and zips the result.
+    no .NET install), adds the package scripts to its scripts\ folder (the scripts\Deploy-* files without
+    the prefix, so Deploy-Start.bat becomes scripts\Start.bat, plus Generate-Docs), prompt.md and
+    DEPLOYMENT.md as README.md, and zips the result.
 
     Output: publish\MetaXtract\ and publish\MetaXtract.zip (in the repository root)
 .EXAMPLE
@@ -72,15 +73,17 @@ foreach ($unused in 'appsettings.Development.json', 'web.config', 'MetaXtract.Ap
     Remove-Item (Join-Path $output $unused) -ErrorAction SilentlyContinue
 }
 
-# 3. Run-only scripts and instructions (scripts\Deploy-Start.bat -> Start.bat, ...)
-Write-Host '==> Add Start/Stop scripts, README.md and the AI documentation prompt' -ForegroundColor Cyan
+# 3. Run-only scripts in scripts\ (scripts\Deploy-Start.bat -> scripts\Start.bat, ...) and instructions
+Write-Host '==> Add scripts\ (Start, Stop, Generate-Docs), README.md and prompt.md' -ForegroundColor Cyan
+$outScripts = Join-Path $output 'scripts'
+New-Item -ItemType Directory -Path $outScripts -Force | Out-Null
 Get-ChildItem $PSScriptRoot -Filter 'Deploy-*' -File | ForEach-Object {
-    Copy-Item $_.FullName (Join-Path $output ($_.Name -replace '^Deploy-', '')) -Force
+    Copy-Item $_.FullName (Join-Path $outScripts ($_.Name -replace '^Deploy-', '')) -Force
 }
 Copy-Item (Join-Path $root 'DEPLOYMENT.md') (Join-Path $output 'README.md') -Force
-# AI documentation: the prompt plus the script that runs an installed AI agent on it.
-Copy-Item (Join-Path $root 'AI-DOCUMENTATION-PROMPT.md') $output -Force
-foreach ($f in 'Generate-Docs.bat', 'Generate-Docs.ps1') { Copy-Item (Join-Path $PSScriptRoot $f) $output -Force }
+# AI documentation: the prompt (package root) plus the script that runs an installed AI agent on it.
+Copy-Item (Join-Path $root 'prompt.md') $output -Force
+foreach ($f in 'Generate-Docs.bat', 'Generate-Docs.ps1') { Copy-Item (Join-Path $PSScriptRoot $f) $outScripts -Force }
 # data\{database}\extracted receives the generated files; data\{database}\catalog holds the AI documentation, if any.
 New-Item -ItemType Directory -Path (Join-Path $output 'data') -Force | Out-Null
 if ($IncludeData) {
@@ -107,4 +110,4 @@ Write-Host ''
 Write-Host "Package ready: $output ($sizeMb MB)" -ForegroundColor Green
 if (-not $NoZip) { Write-Host "Zip:           $zip ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB)" -ForegroundColor Green }
 if ($IncludeData) { Write-Host '[WARN] This package includes client sample data from data\ (-IncludeData).' -ForegroundColor Yellow }
-Write-Host 'Next: copy it to the target machine, edit appsettings.json, run Start.bat. See README.md.'
+Write-Host 'Next: copy it to the target machine, edit appsettings.json, run scripts\Start.bat. See README.md.'

@@ -1,6 +1,6 @@
 # Reusable database documentation prompt
 
-Copy the prompt below into your coding assistant, or ask it: **“Follow `AI-DOCUMENTATION-PROMPT.md` to generate the database documentation.”** Adjust the input and output paths if needed. This prompt applies to all tables in the supplied JSON inventory, not just a particular schema or database.
+Copy the prompt below into your coding assistant, or ask it: **“Follow `prompt.md` to generate the database documentation.”** Adjust the input and output paths if needed. This prompt applies to all tables in the supplied JSON inventory, not just a particular schema or database.
 
 ---
 

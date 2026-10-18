@@ -4,15 +4,15 @@
     (data\{database}\extracted) with an AI coding agent installed on this machine, then checks the result.
 .DESCRIPTION
     Shows the supported agents that are installed (arrow keys + Enter), runs the chosen one without
-    interaction on AI-DOCUMENTATION-PROMPT.md, and validates data\{database}\catalog: expected files, JSON
+    interaction on prompt.md, and validates data\{database}\catalog: expected files, JSON
     format, coverage of every table and column, consistency, links and privacy. Fails if the agent changed
     anything outside that catalog folder or changed the export.
 
     Each database has its own folder under data\. With one database there, it is used; with several,
     choose one with -Database (the MetaXtract page shows the full command).
 
-    Works from the repository (scripts\Generate-Docs.ps1) and from a published package (Generate-Docs.ps1
-    next to MetaXtract.Api.exe). The export and prompt are sent to the chosen agent's provider.
+    Works from scripts\ in the repository and in a published package (prompt.md is one folder up).
+    The export and prompt are sent to the chosen agent's provider.
 
     Claude Code (tested) may only read the prompt, data\{database}\extracted and data\{database}\catalog, and
     only write data\{database}\catalog. The other agents are untested here and run with broader rights (Codex:
@@ -44,9 +44,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# ---- Locations: repository (script in scripts\) or package (script next to the exe) ----
+# ---- Locations: the folder with prompt.md (one up from scripts\ in the repository and the package) ----
 $root = @($PSScriptRoot, (Split-Path $PSScriptRoot -Parent)) |
-    Where-Object { Test-Path (Join-Path $_ 'AI-DOCUMENTATION-PROMPT.md') } | Select-Object -First 1
+    Where-Object { Test-Path (Join-Path $_ 'prompt.md') } | Select-Object -First 1
 # Set by Select-Database: data\{database}\extracted (input) and data\{database}\catalog (output).
 $dbFolder = $null
 $extracted = $null
@@ -60,7 +60,7 @@ function Get-Instruction([string]$folder) {
     $in = "data/$folder/extracted/"
     $out = "data/$folder/catalog/"
     @"
-Follow AI-DOCUMENTATION-PROMPT.md in the current folder exactly and completely.
+Follow prompt.md in the current folder exactly and completely.
 In the prompt, {database} is ${folder}: the input folder is $in and the output folder is $out.
 Read the prompt and the files in $in only; do not use any other knowledge or files.
 Write the output only to $out (create it if needed; replace files from an earlier run).
@@ -99,7 +99,7 @@ $agents = @(
         # Edit(path) rules cover every file-writing tool, so nothing outside the catalog can be written.
         @('-p', '--permission-mode', 'dontAsk', '--no-session-persistence',
           '--allowedTools',
-            'Read(./AI-DOCUMENTATION-PROMPT.md)',
+            'Read(./prompt.md)',
             "Read(./data/$dbFolder/extracted/**)",
             "Read(./data/$dbFolder/catalog/**)",
             'Glob', 'Grep',
@@ -354,7 +354,7 @@ function Write-Problems($problems) {
 # ---- Main ----
 # Returns the exit code: 0 = success (or listing), 1 = failure or problems found, 2 = cancelled.
 function Invoke-Main {
-    if (-not $root) { throw 'AI-DOCUMENTATION-PROMPT.md was not found next to this script or one folder up.' }
+    if (-not $root) { throw 'prompt.md was not found next to this script or one folder up.' }
 
     $agentsFound = Find-Agents
     $found = $agentsFound.Supported
@@ -383,7 +383,7 @@ function Invoke-Main {
         Write-Host '  No supported AI agent is installed on this machine.' -ForegroundColor Yellow
         foreach ($u in $unsupported) { Write-Host ("  Found {0} ({1}), but it has no supported unattended mode here." -f $u.Command, $u.Name) -ForegroundColor DarkGray }
         Write-Host '  Install and sign in to one of: claude, codex, gemini, qwen, copilot, cursor-agent, opencode.'
-        Write-Host '  Or open your AI tool in this folder and ask it to follow AI-DOCUMENTATION-PROMPT.md.'
+        Write-Host '  Or open your AI tool in this folder and ask it to follow prompt.md.'
         return 1
     }
 

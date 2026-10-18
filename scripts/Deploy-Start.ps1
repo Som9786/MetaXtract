@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-    Starts MetaXtract from this published folder and opens the browser. No .NET SDK or Node.js needed.
-    Package script (scripts\Deploy-Start.ps1 in the repository; Publish copies it here as Start.ps1).
+    Starts MetaXtract from the package folder (one level up) and opens the browser. No .NET SDK or Node.js needed.
+    Package script (scripts\Deploy-Start.ps1 in the repository; Publish copies it to the package's scripts\ as Start.ps1).
 .EXAMPLE
-    .\Start.ps1
+    .\scripts\Start.ps1
 .EXAMPLE
-    .\Start.ps1 -Port 5300 -NoBrowser
+    .\scripts\Start.ps1 -Port 5300 -NoBrowser
 #>
 [CmdletBinding()]
 param(
@@ -16,7 +16,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$root = $PSScriptRoot
+# The package folder: this script is in its scripts\ subfolder.
+$root = Split-Path $PSScriptRoot -Parent
 $url = "http://localhost:$Port"
 $exe = Join-Path $root 'MetaXtract.Api.exe'
 $log = Join-Path $root 'metaxtract.log'
@@ -30,7 +31,7 @@ function Test-Backend {
 }
 
 try {
-    if (-not (Test-Path $exe)) { throw 'MetaXtract.Api.exe was not found next to Start.ps1.' }
+    if (-not (Test-Path $exe)) { throw "MetaXtract.Api.exe was not found in the package folder ($root)." }
 
     if (Test-Backend) {
         Write-Host "MetaXtract is already running at $url"

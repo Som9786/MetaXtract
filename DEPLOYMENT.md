@@ -30,13 +30,15 @@ The Windows account that runs MetaXtract needs read access to the database (`db_
 
 ## 2. Start and stop
 
+All scripts are in the `scripts` folder.
+
 | Batch (double-click) | PowerShell |
 |---|---|
-| `Start.bat` | `.\Start.ps1` (if scripts are blocked: `powershell -ExecutionPolicy Bypass -File .\Start.ps1`) |
-| `Stop.bat` | `.\Stop.ps1` |
+| `scripts\Start.bat` | `.\scripts\Start.ps1` (if scripts are blocked: `powershell -ExecutionPolicy Bypass -File .\scripts\Start.ps1`) |
+| `scripts\Stop.bat` | `.\scripts\Stop.ps1` |
 
 MetaXtract opens at http://localhost:5277. To use another port, set the environment variable
-`METAXTRACT_PORT` or run `.\Start.ps1 -Port 5300`.
+`METAXTRACT_PORT` or run `.\scripts\Start.ps1 -Port 5300`.
 
 `Stop.bat` / `Stop.ps1` only stop MetaXtract started from this folder (`MetaXtract.Api.exe` here and its
 console window). Other copies are not affected, and if another program uses the port it is named in a
@@ -57,27 +59,27 @@ database settings) and the `data` folder. If the old build wrote to `docs\db` or
 
 ## 4. AI documentation (optional)
 
-After generating a snapshot, `Generate-Docs.bat` turns `data\{database}\extracted` into business documentation and
+After generating a snapshot, `scripts\Generate-Docs.bat` turns `data\{database}\extracted` into business documentation and
 UI data in `data\{database}\catalog`, using an AI coding agent installed on this machine (Claude Code, Codex CLI and
 others). It lists the supported agents that are installed, you pick one with the arrow keys and Enter, and it
-runs that agent on `AI-DOCUMENTATION-PROMPT.md`. Afterwards it checks the result (files, JSON format, every
+runs that agent on `prompt.md`. Afterwards it checks the result (files, JSON format, every
 table and column covered, links, no masked values or server names) and fails if anything outside
 `data\{database}\catalog` was changed.
 
 | Command | What it does |
 |---|---|
-| `Generate-Docs.bat` | Menu of installed agents, then generate and check |
-| `Generate-Docs.bat -List` | Only show which agents are installed |
-| `Generate-Docs.bat -Agent claude` | Use this agent without the menu |
-| `Generate-Docs.bat -Database MyDb` | Use the snapshot in `data\MyDb` (needed when several databases have one) |
-| `Generate-Docs.bat -CheckOnly` | Only check the existing `data\{database}\catalog` |
-| `Generate-Docs.bat -Agent codex -AllowUntested` | Use an agent that is untested with this script (see below) |
-| `Generate-Docs.bat -Yes` | Do not ask for confirmation (a warning is still printed) |
+| `scripts\Generate-Docs.bat` | Menu of installed agents, then generate and check |
+| `scripts\Generate-Docs.bat -List` | Only show which agents are installed |
+| `scripts\Generate-Docs.bat -Agent claude` | Use this agent without the menu |
+| `scripts\Generate-Docs.bat -Database MyDb` | Use the snapshot in `data\MyDb` (needed when several databases have one) |
+| `scripts\Generate-Docs.bat -CheckOnly` | Only check the existing `data\{database}\catalog` |
+| `scripts\Generate-Docs.bat -Agent codex -AllowUntested` | Use an agent that is untested with this script (see below) |
+| `scripts\Generate-Docs.bat -Yes` | Do not ask for confirmation (a warning is still printed) |
 
 - The chosen agent must be installed and signed in, and this machine needs internet access to its provider.
 - **The export is sent to that provider:** the database structure and the sanitized sample rows (masked
   values stay masked). Make sure that is allowed for this database before running it.
-- **Agent rights:** Claude Code (tested) may only read `AI-DOCUMENTATION-PROMPT.md`, `data\{database}\extracted`
+- **Agent rights:** Claude Code (tested) may only read `prompt.md`, `data\{database}\extracted`
   and `data\{database}\catalog`, and only write `data\{database}\catalog`; `appsettings.json` and other databases'
   folders are denied. All other agents are untested and run with broader rights (Codex `workspace-write` can read
   and write this whole folder, **including `appsettings.json`** with the password); they need `-AllowUntested`.

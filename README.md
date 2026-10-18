@@ -10,7 +10,7 @@ Markdown documentation and Mermaid ER diagrams without reconnecting to the datab
 MetaXtract.sln
 README.md                    This file (development)
 DEPLOYMENT.md                Setup steps for the target machine; Publish copies it into the package as README.md
-AI-DOCUMENTATION-PROMPT.md   Prompt for an AI assistant to turn data/{database}/extracted/ into data/{database}/catalog/
+prompt.md                    Prompt for an AI assistant to turn data/{database}/extracted/ into data/{database}/catalog/
 src/MetaXtract.Api/          Web API (also serves the UI from wwwroot/)
 src/metaxtract-ui/           MetaXtract UI (React + Vite)
 tests/MetaXtract.Api.Tests/  xUnit tests for the backend (extraction, sanitization, security, storage, API)
@@ -22,8 +22,8 @@ scripts/                     All scripts:
   Start / Stop (.bat, .ps1)    launch / stop MetaXtract from source (development)
   Publish (.bat, .ps1)         build a ready-to-run package for another machine (e.g. a VDI)
   Generate-Docs (.bat, .ps1)   run an installed AI agent on the prompt to write data/{database}/catalog/, then check it
-  Deploy-Start / Deploy-Stop   package-only scripts; Publish copies them without the prefix
-                               (Deploy-Start.bat -> Start.bat)
+  Deploy-Start / Deploy-Stop   package-only scripts; Publish copies them to the package's scripts\
+                               without the prefix (Deploy-Start.bat -> scripts\Start.bat)
 ```
 
 ## MetaXtract UI
@@ -59,8 +59,9 @@ Double-click **`scripts\Publish.bat`**, or run `.\scripts\Publish.ps1`. It:
 1. runs the backend tests (`dotnet test`; skip with `-SkipTests`), then builds the UI into `src/MetaXtract.Api/wwwroot`;
 2. publishes the backend in **Release** as a single self-contained `MetaXtract.Api.exe` for `win-x64`
    (the .NET runtime and all DLLs are inside it);
-3. adds the package `Start`/`Stop` scripts (the `scripts\Deploy-*` files, renamed without the
-   prefix), `DEPLOYMENT.md` (as `README.md`) and an empty `data` folder;
+3. adds a `scripts` folder with the package `Start`/`Stop` scripts (the `scripts\Deploy-*` files, renamed
+   without the prefix) and `Generate-Docs`, plus `prompt.md`, `DEPLOYMENT.md` (as `README.md`) and an empty
+   `data` folder;
 4. zips everything.
 
 Output: `publish\MetaXtract\` (about 106 MB) and `publish\MetaXtract.zip` (about 45 MB):
@@ -68,11 +69,12 @@ Output: `publish\MetaXtract\` (about 106 MB) and `publish\MetaXtract.zip` (about
 ```text
 MetaXtract.Api.exe            the app
 appsettings.json              settings for this machine (the only file to edit)
-Start.bat / Start.ps1         start and open the browser
-Stop.bat  / Stop.ps1          stop
 README.md                     setup steps
-Generate-Docs.bat / .ps1      AI documentation: run an installed AI agent, then check the result
-AI-DOCUMENTATION-PROMPT.md    the prompt Generate-Docs gives to the agent
+prompt.md                     the prompt Generate-Docs gives to the agent
+scripts\
+  Start.bat / Start.ps1       start and open the browser
+  Stop.bat  / Stop.ps1        stop
+  Generate-Docs.bat / .ps1    AI documentation: run an installed AI agent, then check the result
 wwwroot\                      UI files
 data\{database}\              generated files (extracted\) and AI documentation (catalog\), per database
 ```
@@ -104,10 +106,10 @@ Each run replaces `publish\MetaXtract\`. Edit settings on the target machine, no
 
 | Batch (double-click) | PowerShell |
 |---|---|
-| `Start.bat` | `.\Start.ps1` (if blocked: `powershell -ExecutionPolicy Bypass -File .\Start.ps1`) |
-| `Stop.bat` | `.\Stop.ps1` |
+| `scripts\Start.bat` | `.\scripts\Start.ps1` (if blocked: `powershell -ExecutionPolicy Bypass -File .\scripts\Start.ps1`) |
+| `scripts\Stop.bat` | `.\scripts\Stop.ps1` |
 
-MetaXtract opens at http://localhost:5277. Set `METAXTRACT_PORT` (or `.\Start.ps1 -Port 5300`) to use
+MetaXtract opens at http://localhost:5277. Set `METAXTRACT_PORT` (or `.\scripts\Start.ps1 -Port 5300`) to use
 another port. Generated files are written to `data\{database}\extracted` inside the package folder, and the server log
 is `metaxtract.log`.
 
@@ -127,8 +129,8 @@ generate again.
 
 ## AI documentation
 
-`scripts\Generate-Docs.bat` (in the package: `Generate-Docs.bat`) runs an AI coding agent installed on the
-machine on [AI-DOCUMENTATION-PROMPT.md](AI-DOCUMENTATION-PROMPT.md): it reads `data/{database}/extracted/` and writes
+`scripts\Generate-Docs.bat` (the same path in the package) runs an AI coding agent installed on the
+machine on [prompt.md](prompt.md): it reads `data/{database}/extracted/` and writes
 `data/{database}/catalog/`. It shows only the supported agents that are installed (arrow keys and Enter; the last choice
 is remembered), or takes `-Agent <command>`. `-List` shows what is installed, `-CheckOnly` only validates
 `data/{database}/catalog/`. With snapshots of several databases, choose one with `-Database <name>` (the folder
@@ -136,7 +138,7 @@ name under `data/`); the **AI documentation** card on the page shows the full co
 
 | Agent | Command | How it is run | Status |
 |---|---|---|---|
-| Claude Code | `claude` | `claude -p` (instruction on stdin), permission mode `dontAsk`; may only read `AI-DOCUMENTATION-PROMPT.md`, `data/{database}/extracted/**` and `data/{database}/catalog/**`, and only write `data/{database}/catalog/**`; `appsettings*.json`, `.git`, `.claude`, `src`, `tests` and other databases' folders are denied; no shell or web. Glob and Grep are allowed without a path rule (Claude Code applies the Read rules to them on a best-effort basis). | Tested |
+| Claude Code | `claude` | `claude -p` (instruction on stdin), permission mode `dontAsk`; may only read `prompt.md`, `data/{database}/extracted/**` and `data/{database}/catalog/**`, and only write `data/{database}/catalog/**`; `appsettings*.json`, `.git`, `.claude`, `src`, `tests` and other databases' folders are denied; no shell or web. Glob and Grep are allowed without a path rule (Claude Code applies the Read rules to them on a best-effort basis). | Tested |
 | Codex CLI | `codex` | `codex exec -` (instruction on stdin), sandbox `workspace-write`: no network, but it can read and write the **whole folder, including `appsettings.json`** (passwords and keys) | Untested: starts correctly, but no successful run yet |
 | Gemini CLI, Qwen Code | `gemini`, `qwen` | `-p` with `--approval-mode auto_edit` | Untested |
 | GitHub Copilot CLI | `copilot` | `-p` with `--allow-all-tools` | Untested |
@@ -218,7 +220,7 @@ MetaXtract has one account for its sign-in page, set in `appsettings.json`. Ther
 | GET | `/api/database/files/archive` | signed in | All generated files as a zip; sample-data files only with View sample data (count left out in `X-MetaXtract-Skipped`) |
 | GET | `/api/database/configuration` | signed in | Effective settings: connection (server, database, authentication, encryption; never passwords), extraction, sampling, sanitization, security, output folder |
 | GET | `/api/ai-docs` | signed in | AI documentation status: catalog files and time, out of date compared with the snapshot, installed AI agents, Generate-Docs path. Never runs an agent. |
-| GET | `/api/ai-docs/prompt` | signed in | `AI-DOCUMENTATION-PROMPT.md` (Markdown) |
+| GET | `/api/ai-docs/prompt` | signed in | `prompt.md` (Markdown) |
 | GET | `/api/database/overview` | signed in | `database.json` |
 | GET | `/api/database/tables?schema=` | signed in | Table index from `database.json` |
 | GET | `/api/database/tables/{schema}/{table}` | signed in | `{schema}.{table}.json` |

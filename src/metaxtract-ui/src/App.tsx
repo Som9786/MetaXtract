@@ -240,7 +240,7 @@ export function App() {
             </span>
             <div className="setup-copy">
               <strong>{offline ? 'MetaXtract is not running' : 'Connecting…'}</strong>
-              <p>{offline ? 'Start it with Start.bat. This page connects by itself.' : 'Looking for MetaXtract.'}</p>
+              <p>{offline ? 'Start it with scripts\\Start.bat. This page connects by itself.' : 'Looking for MetaXtract.'}</p>
             </div>
           </div>
         </div>
@@ -347,7 +347,7 @@ function SignInForm({ configured, hint, onDone }: { configured: boolean; hint: s
             Under <code>"Security"</code>, set <code>"Password"</code> (the user name is <code>"UserName"</code>, normally{' '}
             <code>admin</code>).
           </li>
-          <li>Save the file and restart MetaXtract (Stop.bat, then Start.bat).</li>
+          <li>Save the file and restart MetaXtract (scripts\Stop.bat, then scripts\Start.bat).</li>
         </ol>
         <button type="button" className="btn secondary auth-submit" onClick={onDone}>
           I have set it — check again
@@ -1094,7 +1094,7 @@ function GenerateCard(props: {
     online === null
       ? [false, 'Connecting…', 'Looking for MetaXtract.']
       : !online
-        ? [false, 'MetaXtract is not running', 'Start it with Start.bat. This page connects by itself.']
+        ? [false, 'MetaXtract is not running', 'Start it with scripts\\Start.bat. This page connects by itself.']
         : busy
           ? [true, 'Generating snapshot…', 'Reading table structure and sample rows. Large databases can take several minutes.']
           : !mayGenerate
@@ -1544,7 +1544,7 @@ function AiDocsCard({
     },
   ];
   const quote = (s: string) => (/\s/.test(s) ? `"${s}"` : s);
-  const command = `${quote(info?.scriptPath ?? 'Generate-Docs.bat')}${info?.databaseFolder ? ` -Database ${quote(info.databaseFolder)}` : ''}`;
+  const command = `${quote(info?.scriptPath ?? 'scripts\\Generate-Docs.bat')}${info?.databaseFolder ? ` -Database ${quote(info.databaseFolder)}` : ''}`;
 
   return (
     <section className="card ai-card" id="ai-docs" aria-labelledby="ai-docs-title">
@@ -1656,7 +1656,7 @@ function PromptDialog({ onClose }: { onClose: () => void }) {
     };
   }, []);
   return (
-    <Modal title="AI documentation prompt" subtitle="AI-DOCUMENTATION-PROMPT.md: exactly what Generate-Docs gives the agent." onClose={onClose} wide>
+    <Modal title="AI documentation prompt" subtitle="prompt.md: exactly what Generate-Docs gives the agent." onClose={onClose} wide>
       {error ? <FormError error={error} /> : text === null ? <p className="muted-text">Loading…</p> : <pre>{text}</pre>}
       <div className="modal-foot">
         <button type="button" className="btn secondary" onClick={onClose}>
@@ -1956,7 +1956,7 @@ function GuideDialog({ dbFolder, onClose }: { dbFolder: string; onClose: () => v
     <Modal title="Set up MetaXtract" subtitle="One-time setup, usually done by whoever installs MetaXtract." onClose={onClose}>
       <ol className="guide-steps">
         <li>
-          <strong>Start MetaXtract.</strong> Double-click <code>Start.bat</code> in the MetaXtract folder. This page connects by
+          <strong>Start MetaXtract.</strong> Double-click <code>scripts\Start.bat</code> in the MetaXtract folder. This page connects by
           itself.
         </li>
         <li>
@@ -1971,7 +1971,7 @@ function GuideDialog({ dbFolder, onClose }: { dbFolder: string; onClose: () => v
           <strong>Generate.</strong> Select the Generate button. The files appear under <em>Snapshot files</em>.
         </li>
         <li>
-          <strong>Optional: AI documentation.</strong> Run <code>Generate-Docs.bat</code> in the MetaXtract folder to have an
+          <strong>Optional: AI documentation.</strong> Run <code>scripts\Generate-Docs.bat</code> in the MetaXtract folder to have an
           installed AI agent write business documentation into <code>data\{dbFolder}\catalog</code>. The <em>AI documentation</em> card
           on this page shows the steps, the agents found and whether the documentation is up to date.
         </li>

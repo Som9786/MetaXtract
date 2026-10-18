@@ -88,12 +88,12 @@ public sealed class AiDocumentationTests : IDisposable
     {
         var package = Dir("package");
         File.WriteAllText(Path.Combine(package, AiDocumentation.PromptFileName), "# prompt");
-        File.WriteAllText(Path.Combine(package, "Generate-Docs.bat"), "");
+        File.WriteAllText(Path.Combine(Dir("package", "scripts"), "Generate-Docs.bat"), "");
 
         var service = NewService(package);
 
-        Assert.Equal(Path.Combine(package, "Generate-Docs.bat"), service.ScriptPath);
-        Assert.NotNull(service.PromptPath);
+        Assert.Equal(Path.Combine(package, "scripts", "Generate-Docs.bat"), service.ScriptPath);
+        Assert.Equal(Path.Combine(package, AiDocumentation.PromptFileName), service.PromptPath);
     }
 
     [Fact]

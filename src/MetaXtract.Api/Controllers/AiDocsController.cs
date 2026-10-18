@@ -125,7 +125,7 @@ public sealed class AiDocsController(AiDocumentation aiDocs, DocumentStore store
     {
         var path = aiDocs.PromptPath;
         return path is null
-            ? Problem($"{AiDocumentation.PromptFileName} was not found next to MetaXtract.", statusCode: StatusCodes.Status404NotFound, title: "Prompt not found")
+            ? Problem($"{AiDocumentation.PromptFileName} was not found in the MetaXtract folder.", statusCode: StatusCodes.Status404NotFound, title: "Prompt not found")
             : this.SharedFile(path, "text/markdown; charset=utf-8");
     }
 }

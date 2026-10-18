@@ -62,6 +62,6 @@ desktop.ini
 # rows, server name, AI-written Markdown and UI data): generate it per client,
 # never commit. Each database has a folder data/{database}/: extracted/ holds the
 # MetaXtract export, catalog/ the AI output.
-# The reusable AI prompt is AI-DOCUMENTATION-PROMPT.md in the repository root.
+# The reusable AI prompt is prompt.md in the repository root.
 # ---------------------------------------------------------------------------
 /data/

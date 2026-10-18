@@ -179,7 +179,7 @@ async function send(path: string, init?: RequestInit, forbidden = 'You are not a
       headers: { Accept: 'application/json', ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers },
     });
   } catch {
-    throw new ApiError('MetaXtract is not reachable. Check that it is running (Start.bat).', 0);
+    throw new ApiError('MetaXtract is not reachable. Check that it is running (scripts\\Start.bat).', 0);
   }
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;
