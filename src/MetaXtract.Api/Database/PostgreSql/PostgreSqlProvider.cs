@@ -107,8 +107,12 @@ public sealed partial class PostgreSqlProvider(
                 Description = r.StrOrNull("description"),
             }, ct);
 
+            // Tables this login cannot SELECT from (no USAGE on the schema or no SELECT on the table): the catalog
+            // still describes them, but COUNT(*) would fail and abort the transaction, so they keep the estimate.
+            var unreadable = new HashSet<string>();
             var tables = await QueryAsync(conn, tx, Sql.Tables, r =>
             {
+                if (!r.Bool("can_select")) unreadable.Add(r.Str("oid"));
                 var (rowCount, rowCountSource) = FromReltuples(r.Long("row_estimate"));
                 return new TableInfo
                 {
@@ -255,7 +259,13 @@ public sealed partial class PostgreSqlProvider(
                 Description = r.StrOrNull("description"),
             }, ct);
 
-            foreach (var table in tables.Where(t => NeedsExactCount(t, countRows, Options.ExactRowCounts)))
+            if (unreadable.Count > 0)
+                warnings.Add($"No SELECT permission on {unreadable.Count} table(s) (" +
+                    string.Join(", ", tables.Where(t => unreadable.Contains(t.ObjectId)).Select(t => t.FullName).Take(10)) +
+                    (unreadable.Count > 10 ? ", ..." : "") +
+                    "); their row counts are catalog estimates and their sample data cannot be read.");
+
+            foreach (var table in tables.Where(t => !unreadable.Contains(t.ObjectId) && NeedsExactCount(t, countRows, Options.ExactRowCounts)))
             {
                 table.RowCount = await CountRowsAsync(conn, tx, table, ct);
                 table.RowCountSource = "exact:COUNT(*)";
@@ -377,7 +387,8 @@ public sealed partial class PostgreSqlProvider(
         public const string Tables = $"""
             SELECT c.oid::bigint::text AS oid, n.nspname AS schema_name, c.relname AS name,
                    c.reltuples::bigint AS row_estimate, c.relkind::text AS relkind,
-                   obj_description(c.oid, 'pg_class') AS description
+                   obj_description(c.oid, 'pg_class') AS description,
+                   has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT') AS can_select
             FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE {TableFilter}
