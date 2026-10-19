@@ -11,13 +11,14 @@ MetaXtract.sln
 README.md                    This file (development)
 DEPLOYMENT.md                Setup steps for the target machine; Publish copies it into the package as README.md
 prompt.md                    Prompt for an AI assistant to turn data/{database}/extracted/ into data/{database}/catalog/
+instructions/                What the AI agent writes and how; editable (see instructions/README.md)
 src/MetaXtract.Api/          Web API (also serves the UI from wwwroot/)
 src/metaxtract-ui/           MetaXtract UI (React + Vite)
 tests/MetaXtract.Api.Tests/  xUnit tests for the backend (extraction, sanitization, security, storage, API)
 .github/workflows/ci.yml     CI: builds and tests the backend, lints, tests and builds the UI
 data/{database}/            One folder per database (the name from the connection string; git-ignored):
   extracted/                  MetaXtract export (generated JSON)
-  catalog/                    AI documentation and UI data (written by the AI prompt)
+  catalog/                    AI documentation: Markdown and JSON files (written by the AI agent)
 scripts/                     All scripts:
   Start / Stop (.bat, .ps1)    launch / stop MetaXtract from source (development)
   Publish (.bat, .ps1)         build a ready-to-run package for another machine (e.g. a VDI)
@@ -60,7 +61,7 @@ Double-click **`scripts\Publish.bat`**, or run `.\scripts\Publish.ps1`. It:
 2. publishes the backend in **Release** as a single self-contained `MetaXtract.Api.exe` for `win-x64`
    (the .NET runtime and all DLLs are inside it);
 3. adds a `scripts` folder with the package `Start`/`Stop` scripts (the `scripts\Deploy-*` files, renamed
-   without the prefix) and `Generate-Docs`, plus `prompt.md`, `DEPLOYMENT.md` (as `README.md`) and an empty
+   without the prefix) and `Generate-Docs`, plus `prompt.md`, `instructions\`, `DEPLOYMENT.md` (as `README.md`) and an empty
    `data` folder;
 4. zips everything.
 
@@ -71,6 +72,7 @@ MetaXtract.Api.exe            the app
 appsettings.json              settings for this machine (the only file to edit)
 README.md                     setup steps
 prompt.md                     the prompt Generate-Docs gives to the agent
+instructions\                 what the AI agent writes and how (editable)
 scripts\
   Start.bat / Start.ps1       start and open the browser
   Stop.bat  / Stop.ps1        stop
@@ -138,7 +140,7 @@ name under `data/`); the **AI documentation** card on the page shows the full co
 
 | Agent | Command | How it is run | Status |
 |---|---|---|---|
-| Claude Code | `claude` | `claude -p` (instruction on stdin), permission mode `dontAsk`; may only read `prompt.md`, `data/{database}/extracted/**` and `data/{database}/catalog/**`, and only write `data/{database}/catalog/**`; `appsettings*.json`, `.git`, `.claude`, `src`, `tests` and other databases' folders are denied; no shell or web. Glob and Grep are allowed without a path rule (Claude Code applies the Read rules to them on a best-effort basis). | Tested |
+| Claude Code | `claude` | `claude -p` (instruction on stdin), permission mode `dontAsk`; may only read `prompt.md`, `instructions/**`, `data/{database}/extracted/**` and `data/{database}/catalog/**`, and only write `data/{database}/catalog/**`; `appsettings*.json`, `.git`, `.claude`, `src`, `tests` and other databases' folders are denied; no shell or web. Glob and Grep are allowed without a path rule (Claude Code applies the Read rules to them on a best-effort basis). | Tested |
 | Codex CLI | `codex` | `codex exec -` (instruction on stdin), sandbox `workspace-write`: no network, but it can read and write the **whole folder, including `appsettings.json`** (passwords and keys) | Untested: starts correctly, but no successful run yet |
 | Gemini CLI, Qwen Code | `gemini`, `qwen` | `-p` with `--approval-mode auto_edit` | Untested |
 | GitHub Copilot CLI | `copilot` | `-p` with `--allow-all-tools` | Untested |
@@ -154,12 +156,38 @@ After the agent finishes, the script checks the prompt's completion rules: exact
 JSON with the documented properties, every table and column of the export covered, business areas and
 relationships consistent, links resolving, evidence values valid, and no masking tokens, server name or run
 metadata in the output. It also fails if the export changed or if any file outside `data/{database}/catalog/` was
-added, changed or deleted (including `.claude` and `.git` hooks, info and config). Each run writes `generate-docs-<date>.log` (git-ignored as `*.log`).
+added, changed or deleted (including `.claude` and `.git` hooks, info and config). Each run writes `generate-docs-<date>.log` (git-ignored as `*.log`) and
+`data/{database}/generate-docs-status.json` for the page: `running` (with the script's process id) when the agent
+starts, then `passed` or `failed` with the number of problems, or `stopped` on Ctrl+C or an error; `-CheckOnly` writes
+its result too. It sits next to the catalog, not in it, so it is not part of the agent's output.
 
 The export and the prompt are sent to the chosen agent's provider; the agent must be installed and signed in.
 
-The page's **AI documentation** card shows the same steps, the agents found on the machine, whether `data/{database}/catalog` is
-up to date with the snapshot, and the prompt (**View prompt**). It never runs an agent itself. Previewing or
+**Prompt and instruction files.** The agent reads [prompt.md](prompt.md) (fixed rules only: inputs, output files,
+privacy, completion) and the files in [instructions/](instructions/), which describe the work and each output file:
+
+| File | Sets |
+|---|---|
+| `instructions/common.md` | How to use the instruction files, analysis steps, evidence labels, style, level of detail, diagrams |
+| `instructions/database-overview.md`, `relationships.md`, `business-areas.md` | The three database-level Markdown documents |
+| `instructions/table.md` | `documentation/{name}.md`, one per table |
+| `instructions/json-files.md` | The JSON files the UI reads (`database.json`, `relationships.json`, `business-areas.json`, `tables/{name}.json`); the format must match the UI and the checks in Generate-Docs |
+
+Generate-Docs requires these files, gives the agent read access to `instructions/**`, and additionally checks
+that every heading of a document instruction file (except `<!-- optional -->` ones and ones with a `{{placeholder}}`)
+appears in its documents and that no `AI`, `EDIT` or `optional` instruction comment is left in them. Publish
+copies `instructions/` into the package. The instruction Generate-Docs gives the agent is in `Get-Instruction`
+in `scripts/Generate-Docs.ps1`; DEPLOYMENT.md shows the same text for running the prompt by hand.
+
+How to generate the documentation, run the prompt without Generate-Docs, and change the instruction files:
+[DEPLOYMENT.md, section 4](DEPLOYMENT.md#4-ai-documentation-optional) and [instructions/README.md](instructions/README.md).
+
+The page's **AI documentation** card shows the same steps, the agents found on the machine, and the state of `data/{database}/catalog`,
+and the prompt (**View prompt**). `GET /api/ai-docs` reports the files the prompt asks for the snapshot's tables
+(`expectedFiles`), how many of them were written after the snapshot (`presentFiles`, `complete`) and the last run from
+the status file (`run`; a `running` run whose process is gone, or older than 6 hours, is reported as `stopped`). The page
+shows **Done** only when the catalog is complete and a run passed after the last file was written; while Generate-Docs
+runs it shows **Generating…** with the file count and polls every 1.5 seconds. It never runs an agent itself. Previewing or
 downloading the AI catalog files requires the **View sample data** permission (`DataReader` role), because the
 documentation is written from sample rows. The catalog zip contains one top-level `catalog/` folder
 (`catalog/database.json`, `catalog/tables/...`, `catalog/documentation/...`).

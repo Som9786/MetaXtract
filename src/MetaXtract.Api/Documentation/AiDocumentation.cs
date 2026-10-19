@@ -10,13 +10,32 @@ public sealed record AiAgent(string Command, string Name, bool Supported, bool T
 public sealed record CatalogStatus(bool Exists, int FileCount, DateTime? UpdatedUtc, string? DatabaseName, int? TableCount = null);
 
 /// <summary>
+/// The last Generate-Docs run, from the status file it writes next to the catalog: Status is "running", "passed",
+/// "failed" (the checks found Problems) or "stopped" (ended early: Ctrl+C, an error, its window closed, or
+/// "running" for longer than <see cref="AiDocumentation.RunTimeout"/>). CheckOnly is a -CheckOnly run, which checks
+/// without generating. Pid is the Generate-Docs process.
+/// </summary>
+public sealed record GenerateDocsRun(string Status, DateTime? StartedUtc, DateTime? FinishedUtc, int? Problems, string? Agent, bool CheckOnly, int? Pid = null);
+
+/// <summary>
 /// Read-only view of the AI documentation workflow: where the catalog, prompt and Generate-Docs script are,
 /// and which AI agents are installed on this machine. It never runs an agent.
 /// </summary>
 public sealed class AiDocumentation(
-    IOptions<DocumentationOptions> options, IOptions<DatabaseOptions> database, IHostEnvironment environment, TimeProvider? time = null)
+    IOptions<DocumentationOptions> options, IOptions<DatabaseOptions> database, IHostEnvironment environment, TimeProvider? time = null,
+    Func<GenerateDocsRun, bool>? isProcessGone = null)
 {
     public const string PromptFileName = "prompt.md";
+
+    /// <summary>Written by Generate-Docs in the folder that contains the catalog (data\{database}\).</summary>
+    public const string RunStatusFileName = "generate-docs-status.json";
+
+    /// <summary>A run still "running" after this long was ended without updating the status file (window closed).</summary>
+    public static readonly TimeSpan RunTimeout = TimeSpan.FromHours(6);
+
+    /// <summary>Database-level files every catalog has (the prompt's output list).</summary>
+    public static readonly IReadOnlyList<string> DatabaseLevelFiles =
+        ["database.json", "relationships.json", "business-areas.json", "database-overview.md", "relationships.md", "business-areas.md"];
 
     /// <summary>How long the PATH scan of <see cref="FindInstalledAgents"/> is reused (the UI polls the status).</summary>
     public static readonly TimeSpan AgentCacheDuration = TimeSpan.FromSeconds(60);
@@ -72,8 +91,8 @@ public sealed class AiDocumentation(
     }
 
     /// <summary>
-    /// Files in the catalog ('/'-separated paths): Markdown documents first, then UI data, alphabetically.
-    /// Kind is "aiDocument" (Markdown) or "uiData" (JSON); hidden and other files are not listed.
+    /// Files in the catalog ('/'-separated paths): Markdown documents first, then JSON files, alphabetically.
+    /// Kind is "aiDocument" (Markdown) or "uiData" (JSON files); hidden and other files are not listed.
     /// </summary>
     public IReadOnlyList<GeneratedFileInfo> ListCatalogFiles()
     {
@@ -88,6 +107,67 @@ public sealed class AiDocumentation(
             .ThenBy(f => f.Path.Count(c => c == '/'))
             .ThenBy(f => f.Path, StringComparer.OrdinalIgnoreCase)
             .ToList();
+    }
+
+    /// <summary>
+    /// The catalog files the prompt asks for, for these tables (schema.table): the database-level files plus
+    /// tables/{name}.json and documentation/{name}.md per table. {name} is the table name in lowercase, or the
+    /// lowercase schema.table when two schemas have a table with that name (as in Generate-Docs).
+    /// </summary>
+    public static IReadOnlyList<string> ExpectedCatalogFiles(IEnumerable<string> tableFullNames)
+    {
+        var ids = tableFullNames.ToList();
+        static string TableOf(string id) => id[(id.IndexOf('.') + 1)..];
+        var clashes = ids.GroupBy(TableOf, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1)
+            .Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var names = ids.Select(id => (clashes.Contains(TableOf(id)) ? id : TableOf(id)).ToLowerInvariant()).ToList();
+        return [.. DatabaseLevelFiles, .. names.Select(n => $"tables/{n}.json"), .. names.Select(n => $"documentation/{n}.md")];
+    }
+
+    /// <summary>The last Generate-Docs run for this database, or null when it never ran or the file is unreadable.</summary>
+    public GenerateDocsRun? ReadLastRun()
+    {
+        var folder = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(CatalogPath));
+        if (folder is null)
+            return null;
+        try
+        {
+            using var stream = DocumentStore.OpenShared(Path.Combine(folder, RunStatusFileName));
+            var run = System.Text.Json.JsonSerializer.Deserialize<GenerateDocsRun>(stream, JsonDefaults.Options);
+            if (run?.Status is null)
+                return null;
+            // A closed window never writes the end of the run.
+            var ended = run.Status == "running"
+                && ((run.StartedUtc is { } started && _time.GetUtcNow().UtcDateTime - started > RunTimeout) || (isProcessGone ?? IsProcessGone)(run));
+            return ended ? run with { Status = "stopped" } : run;
+        }
+        catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// True when the run's Generate-Docs process no longer exists. A process with that id that started after the run
+    /// is another process reusing the id. Unknown (no id, or not allowed to look) counts as still running.
+    /// </summary>
+    private static bool IsProcessGone(GenerateDocsRun run)
+    {
+        if (run.Pid is not { } pid)
+            return false;
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            return run.StartedUtc is { } started && process.StartTime.ToUniversalTime() > started;
+        }
+        catch (ArgumentException)
+        {
+            return true; // not running
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Full path of a listed catalog file (Markdown or JSON only), or null; traversal is rejected.</summary>

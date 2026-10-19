@@ -59,7 +59,7 @@ desktop.ini
 
 # ---------------------------------------------------------------------------
 # Generated database documentation is client-specific (schemas, masked sample
-# rows, server name, AI-written Markdown and UI data): generate it per client,
+# rows, server name, AI-written Markdown and JSON files): generate it per client,
 # never commit. Each database has a folder data/{database}/: extracted/ holds the
 # MetaXtract export, catalog/ the AI output.
 # The reusable AI prompt is prompt.md in the repository root.

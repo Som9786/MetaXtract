@@ -383,6 +383,8 @@ h1 { font-size: var(--fs-4xl); line-height: 1.24; letter-spacing: -1px; margin: 
 /* ---- AI documentation ---- */
 .ai-badge.ok { background: var(--greensoft); color: var(--green); }
 .ai-badge.wait { background: var(--surface2); color: var(--muted); }
+.ai-badge.busy { background: var(--primarysoft); color: var(--primary); }
+.ai-badge.busy .dot { animation: pulse 1.2s ease-in-out infinite; }
 .ai-status-text { margin: -4px 0 16px; color: var(--muted); font-size: var(--fs-base); }
 .ai-track { list-style: none; margin: 0 0 16px; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .ai-step { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface2); }

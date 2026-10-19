@@ -54,17 +54,28 @@ passwords in a row lock sign-in for 5 minutes. To change the password, edit it i
 everyone signed in is signed out automatically.
 
 When you copy a new build over this folder, keep your `appsettings.json` (it holds the password and the
-database settings) and the `data` folder. If the old build wrote to `docs\db` or to `data\extracted` and
+database settings), the `data` folder and, if you changed them, the files in `instructions`. If the old build wrote to `docs\db` or to `data\extracted` and
 `data\catalog`, move those files to `data\{database}\extracted` and `data\{database}\catalog`, or simply generate again.
 
 ## 4. AI documentation (optional)
 
-After generating a snapshot, `scripts\Generate-Docs.bat` turns `data\{database}\extracted` into business documentation and
-UI data in `data\{database}\catalog`, using an AI coding agent installed on this machine (Claude Code, Codex CLI and
-others). It lists the supported agents that are installed, you pick one with the arrow keys and Enter, and it
-runs that agent on `prompt.md`. Afterwards it checks the result (files, JSON format, every
-table and column covered, links, no masked values or server names) and fails if anything outside
-`data\{database}\catalog` was changed.
+After generating a snapshot, an AI coding agent installed on this machine (Claude Code, Codex CLI and others)
+can turn `data\{database}\extracted` into business documentation and the data for the page's catalog views, in
+`data\{database}\catalog`. The agent follows `prompt.md` and the instruction files in `instructions\`.
+
+Before you start:
+
+- The agent must be installed and signed in, and this machine needs internet access to its provider.
+- **The export is sent to that provider:** the database structure and the sanitized sample rows (masked
+  values stay masked). Make sure that is allowed for this database.
+- A run takes a few minutes and uses the agent's plan or credits.
+
+### Generate with Generate-Docs (recommended)
+
+Double-click `scripts\Generate-Docs.bat`. It lists the supported agents that are installed; pick one with the
+arrow keys and Enter. It runs the agent, then checks the result (files, JSON format, every table and column
+covered, headings from the instruction files, links, no masked values or server names) and fails if anything outside
+`data\{database}\catalog` was changed. Each run writes a `generate-docs-<date>.log` in this folder.
 
 | Command | What it does |
 |---|---|
@@ -76,17 +87,64 @@ table and column covered, links, no masked values or server names) and fails if 
 | `scripts\Generate-Docs.bat -Agent codex -AllowUntested` | Use an agent that is untested with this script (see below) |
 | `scripts\Generate-Docs.bat -Yes` | Do not ask for confirmation (a warning is still printed) |
 
-- The chosen agent must be installed and signed in, and this machine needs internet access to its provider.
-- **The export is sent to that provider:** the database structure and the sanitized sample rows (masked
-  values stay masked). Make sure that is allowed for this database before running it.
-- **Agent rights:** Claude Code (tested) may only read `prompt.md`, `data\{database}\extracted`
-  and `data\{database}\catalog`, and only write `data\{database}\catalog`; `appsettings.json` and other databases'
-  folders are denied. All other agents are untested and run with broader rights (Codex `workspace-write` can read
-  and write this whole folder, **including `appsettings.json`** with the password); they need `-AllowUntested`.
-- On the page, previewing or downloading the AI documentation requires the **View sample data** permission
-  (`DataReader` role). The AI documentation zip contains one top-level `catalog\` folder.
-- A run takes a few minutes and uses the agent's plan or credits. Each run writes a
-  `generate-docs-<date>.log` in this folder.
+**Agent rights:** Claude Code (tested) may only read `prompt.md`, `instructions\`, `data\{database}\extracted`
+and `data\{database}\catalog`, and only write `data\{database}\catalog`; `appsettings.json` and other databases'
+folders are denied. All other agents are untested and run with broader rights (Codex `workspace-write` can read
+and write this whole folder, **including `appsettings.json`** with the password); they need `-AllowUntested`.
+
+### Generate without Generate-Docs
+
+Open your AI tool in this folder (the one with `prompt.md`, `instructions\` and `data\`) and give it this
+instruction, with `MyDb` replaced by the folder name under `data\`:
+
+```text
+Follow prompt.md in the current folder exactly and completely.
+In the prompt, {database} is MyDb: the input folder is data/MyDb/extracted/ and the output folder is data/MyDb/catalog/.
+Read the prompt, the instruction files in instructions/ and the files in data/MyDb/extracted/ only; do not use any other knowledge or files.
+Write the output only to data/MyDb/catalog/ (create it if needed; replace files from an earlier run).
+Do not create, change or delete any file outside data/MyDb/catalog/, and never change data/MyDb/extracted/.
+```
+
+Do not paste the text of `prompt.md` into a chat instead: it needs the `instructions\` and `data\` folders. Then
+check the result with `scripts\Generate-Docs.bat -CheckOnly -Database MyDb`. The agent runs with your tool's
+own permissions, not the restricted ones above.
+
+### Change what is generated
+
+`prompt.md` holds only the fixed rules; what the documentation contains comes from the files in `instructions\`:
+
+| File | Controls | Change freely? |
+|---|---|---|
+| `common.md` | Analysis steps, evidence labels, writing style, level of detail, diagrams (all documents) | Yes |
+| `database-overview.md` | The database overview document | Yes |
+| `relationships.md` | The relationships document | Yes |
+| `business-areas.md` | The business areas document | Yes |
+| `table.md` | The document for each table | Yes, but keep the column list |
+| `json-files.md` | The data the page shows (JSON) | Only the business text; the format is fixed |
+
+Each file and each section has an `<!-- EDIT: ... -->` comment that says how to adapt it. In a document
+instruction file, each heading becomes a heading of the document and the `<!-- AI: ... -->` comment below it says what
+to write there: rewrite the comment to change a section, add a heading with a comment to add one, or delete
+both to remove one. Then run Generate-Docs again. `instructions\README.md` explains the syntax with examples.
+
+Keep your edited instruction files when you copy a new build over this folder.
+
+### View the result
+
+The **AI documentation** card on the page follows Generate-Docs while it runs and says **Done** only when
+every file has been written and the checks passed:
+
+| Card says | Meaning |
+|---|---|
+| Generating… | Generate-Docs is running; the file count updates by itself |
+| Done | All files are there and passed the checks |
+| Check failed | The checks found problems; see the `generate-docs-<date>.log`, then run again |
+| Stopped / Incomplete | Generate-Docs ended early or files are missing; run it again |
+| Not checked | All files are there but were not checked (for example after running the prompt by hand); run `scripts\Generate-Docs.bat -CheckOnly` |
+| Out of date | A newer snapshot exists; run Generate-Docs again |
+
+On the page, previewing or downloading the AI documentation requires the **View sample data** permission
+(`DataReader` role). The AI documentation zip contains one top-level `catalog\` folder.
 
 ## Troubleshooting
 

@@ -108,6 +108,18 @@ export interface BackendConfiguration {
   outputDirectory: string;
 }
 
+export interface GenerateDocsRun {
+  /** stopped = ended early (Ctrl+C, an error or its window closed). */
+  status: 'running' | 'passed' | 'failed' | 'stopped';
+  startedUtc: string | null;
+  finishedUtc: string | null;
+  /** Problems the checks found (failed), 0 when passed. */
+  problems: number | null;
+  agent: string | null;
+  /** A -CheckOnly run: checked the existing files without generating. */
+  checkOnly: boolean;
+}
+
 export interface AiDocsStatus {
   catalog: {
     exists: boolean;
@@ -118,7 +130,13 @@ export interface AiDocsStatus {
     tableCount: number | null;
     outOfDate: boolean;
     directory: string;
+    /** Files the prompt asks for the snapshot's tables, and how many of them were written after the snapshot. */
+    expectedFiles: number;
+    presentFiles: number;
+    complete: boolean;
   };
+  /** The last Generate-Docs run (its status file), or null when it never ran. */
+  run: GenerateDocsRun | null;
   snapshot: { exists: boolean; generatedAtUtc: string | null; database: string | null };
   agents: { command: string; name: string; tested: boolean }[];
   unsupportedAgents: { command: string; name: string }[];

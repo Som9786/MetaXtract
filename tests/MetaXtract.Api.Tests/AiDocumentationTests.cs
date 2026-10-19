@@ -1,6 +1,10 @@
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using MetaXtract.Api.Configuration;
+using MetaXtract.Api.Controllers;
+using MetaXtract.Api.Storage;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging.Abstractions;
 using MetaXtract.Api.Documentation;
 using Xunit;
 
@@ -10,13 +14,15 @@ public sealed class AiDocumentationTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "metaxtract-aidocs-" + Guid.NewGuid().ToString("N"));
 
-    private AiDocumentation NewService(string contentRoot, string catalog = "data/catalog", string? database = null) => new(
+    private AiDocumentation NewService(string contentRoot, string catalog = "data/catalog", string? database = null,
+        Func<GenerateDocsRun, bool>? isProcessGone = null) => new(
         Microsoft.Extensions.Options.Options.Create(new DocumentationOptions { CatalogDirectory = catalog }),
         Microsoft.Extensions.Options.Options.Create(new DatabaseOptions
         {
             ConnectionStrings = { ["SqlServer"] = database is null ? "Server=localhost" : $"Server=localhost;Database={database}" },
         }),
-        new TestEnvironment(contentRoot));
+        new TestEnvironment(contentRoot),
+        isProcessGone: isProcessGone);
 
     private string Dir(params string[] parts)
     {
@@ -175,6 +181,113 @@ public sealed class AiDocumentationTests : IDisposable
         File.WriteAllText(Path.Combine(Dir("app4", "data", "extracted"), "database.json"), "{}");
 
         Assert.Null(NewService(app).GetCatalogFilePath(path));
+    }
+
+    [Fact]
+    public void Expected_catalog_files_follow_the_prompt_naming_rule()
+    {
+        var files = AiDocumentation.ExpectedCatalogFiles(["dbo.Orders", "sales.Customers", "crm.CUSTOMERS"]);
+
+        Assert.Equal(
+            [
+                "database.json", "relationships.json", "business-areas.json", "database-overview.md", "relationships.md", "business-areas.md",
+                "tables/orders.json", "tables/sales.customers.json", "tables/crm.customers.json",
+                "documentation/orders.md", "documentation/sales.customers.md", "documentation/crm.customers.md",
+            ],
+            files);
+    }
+
+    [Fact]
+    public void Last_run_is_read_from_the_status_file_next_to_the_catalog()
+    {
+        var app = Dir("run1");
+        Dir("run1", "data", "catalog");
+        Assert.Null(NewService(app).ReadLastRun());
+
+        File.WriteAllText(Path.Combine(_root, "run1", "data", AiDocumentation.RunStatusFileName),
+            """{ "status": "failed", "startedUtc": "2026-10-19T09:00:00Z", "finishedUtc": "2026-10-19T09:05:00Z", "problems": 3, "agent": "claude", "checkOnly": false, "pid": 4242 }""");
+        var run = NewService(app).ReadLastRun();
+
+        Assert.NotNull(run);
+        Assert.Equal("failed", run.Status);
+        Assert.Equal(3, run.Problems);
+        Assert.Equal("claude", run.Agent);
+        Assert.Equal(new DateTime(2026, 10, 19, 9, 5, 0, DateTimeKind.Utc), run.FinishedUtc?.ToUniversalTime());
+    }
+
+    [Theory]
+    [InlineData(false, 0, "running")]   // process alive, just started
+    [InlineData(true, 0, "stopped")]    // window closed
+    [InlineData(false, 7, "stopped")]   // still "running" after the timeout
+    public void A_running_run_whose_process_is_gone_or_too_old_is_stopped(bool processGone, int hoursAgo, string expected)
+    {
+        var app = Dir("run2-" + processGone + hoursAgo);
+        Dir("run2-" + processGone + hoursAgo, "data", "catalog");
+        var started = DateTime.UtcNow.AddHours(-hoursAgo).AddMinutes(-1).ToString("o");
+        File.WriteAllText(Path.Combine(app, "data", AiDocumentation.RunStatusFileName),
+            $$"""{ "status": "running", "startedUtc": "{{started}}", "finishedUtc": null, "problems": null, "agent": "claude", "checkOnly": false, "pid": 4242 }""");
+
+        Assert.Equal(expected, NewService(app, isProcessGone: _ => processGone).ReadLastRun()?.Status);
+    }
+
+    [Fact]
+    public void Damaged_status_file_is_ignored()
+    {
+        var app = Dir("run3");
+        Dir("run3", "data", "catalog");
+        File.WriteAllText(Path.Combine(app, "data", AiDocumentation.RunStatusFileName), "{ not json");
+
+        Assert.Null(NewService(app).ReadLastRun());
+    }
+
+    [Fact]
+    public async Task Status_reports_the_catalog_complete_only_when_every_expected_file_is_newer_than_the_snapshot()
+    {
+        var app = Dir("status");
+        var extracted = Dir("status", "data", "extracted");
+        var catalog = Dir("status", "data", "catalog");
+        File.WriteAllText(Path.Combine(extracted, "database.json"), """
+            { "meta": { "generatedAtUtc": "2020-01-01T00:00:00Z" },
+              "tables": [ { "schema": "dbo", "name": "Orders", "fullName": "dbo.Orders", "mermaidEntity": "dbo_Orders",
+                  "files": { "schema": "dbo.Orders.json", "data": "dbo.Orders.data.json" }, "dataFileStatus": "written" } ] }
+            """);
+        var store = new DocumentStore(Microsoft.Extensions.Options.Options.Create(new DocumentationOptions { OutputDirectory = "data/extracted" }),
+            Microsoft.Extensions.Options.Options.Create(new DatabaseOptions()), new TestEnvironment(app), NullLogger<DocumentStore>.Instance);
+        var service = NewService(app);
+        var expected = AiDocumentation.ExpectedCatalogFiles(["dbo.Orders"]);
+
+        async Task<System.Text.Json.JsonElement> Status()
+        {
+            var result = Assert.IsType<OkObjectResult>(await new AiDocsController(service, store).Status(CancellationToken.None));
+            return System.Text.Json.JsonSerializer.SerializeToElement(result.Value, JsonDefaults.Options);
+        }
+
+        // One file written: not complete, no run yet.
+        Write(expected[0]);
+        var status = await Status();
+        Assert.False(status.GetProperty("catalog").GetProperty("complete").GetBoolean());
+        Assert.Equal(1, status.GetProperty("catalog").GetProperty("presentFiles").GetInt32());
+        Assert.Equal(8, status.GetProperty("catalog").GetProperty("expectedFiles").GetInt32());
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, status.GetProperty("run").ValueKind);
+
+        // All files, but one older than the snapshot: still not complete.
+        foreach (var f in expected) Write(f);
+        File.SetLastWriteTimeUtc(Path.Combine(catalog, expected[^1]), new DateTime(2019, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        Assert.False((await Status()).GetProperty("catalog").GetProperty("complete").GetBoolean());
+
+        Write(expected[^1]);
+        File.WriteAllText(Path.Combine(app, "data", AiDocumentation.RunStatusFileName),
+            """{ "status": "passed", "startedUtc": "2026-10-19T09:00:00Z", "finishedUtc": "2026-10-19T09:05:00Z", "problems": 0, "agent": "claude", "checkOnly": false }""");
+        status = await Status();
+        Assert.True(status.GetProperty("catalog").GetProperty("complete").GetBoolean());
+        Assert.Equal("passed", status.GetProperty("run").GetProperty("status").GetString());
+
+        void Write(string path)
+        {
+            var full = Path.Combine(catalog, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            File.WriteAllText(full, path.EndsWith(".json") ? "{}" : "#");
+        }
     }
 
     public void Dispose()

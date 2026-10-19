@@ -4,9 +4,10 @@
     (data\{database}\extracted) with an AI coding agent installed on this machine, then checks the result.
 .DESCRIPTION
     Shows the supported agents that are installed (arrow keys + Enter), runs the chosen one without
-    interaction on prompt.md, and validates data\{database}\catalog: expected files, JSON
-    format, coverage of every table and column, consistency, links and privacy. Fails if the agent changed
-    anything outside that catalog folder or changed the export.
+    interaction on prompt.md (with the instruction files in instructions\), and validates data\{database}\catalog:
+    expected files, JSON format, coverage of every table and column, headings from the instruction files, consistency, links and
+    privacy. Fails if the agent changed anything outside that catalog folder or changed the export.
+    Writes data\{database}\generate-docs-status.json (running, then passed, failed or stopped) for the MetaXtract page.
 
     Each database has its own folder under data\. With one database there, it is used; with several,
     choose one with -Database (the MetaXtract page shows the full command).
@@ -14,7 +15,7 @@
     Works from scripts\ in the repository and in a published package (prompt.md is one folder up).
     The export and prompt are sent to the chosen agent's provider.
 
-    Claude Code (tested) may only read the prompt, data\{database}\extracted and data\{database}\catalog, and
+    Claude Code (tested) may only read the prompt, instructions\, data\{database}\extracted and data\{database}\catalog, and
     only write data\{database}\catalog. The other agents are untested here and run with broader rights (Codex:
     the whole folder, including appsettings.json); they need -AllowUntested.
 .EXAMPLE
@@ -52,17 +53,19 @@ $dbFolder = $null
 $extracted = $null
 $catalog = $null
 $catalogLabel = 'data\{database}\catalog'
+# The instruction files the prompt refers to (instructions\README.md explains them).
+$instructionsDir = if ($root) { Join-Path $root 'instructions' } else { $null }
 $stateFile = Join-Path $env:LOCALAPPDATA 'MetaXtract\generate-docs.json'
 
 # The instruction given to every agent, for one database folder. No double quotes: it is passed on stdin
-# or as one argument.
+# or as one argument. DEPLOYMENT.md shows it for running the prompt by hand; keep it in sync.
 function Get-Instruction([string]$folder) {
     $in = "data/$folder/extracted/"
     $out = "data/$folder/catalog/"
     @"
 Follow prompt.md in the current folder exactly and completely.
 In the prompt, {database} is ${folder}: the input folder is $in and the output folder is $out.
-Read the prompt and the files in $in only; do not use any other knowledge or files.
+Read the prompt, the instruction files in instructions/ and the files in $in only; do not use any other knowledge or files.
 Write the output only to $out (create it if needed; replace files from an earlier run).
 Do not create, change or delete any file outside $out, and never change $in.
 Do not ask questions; there is nobody to answer. Finish with a short summary of what you wrote.
@@ -100,6 +103,7 @@ $agents = @(
         @('-p', '--permission-mode', 'dontAsk', '--no-session-persistence',
           '--allowedTools',
             'Read(./prompt.md)',
+            'Read(./instructions/**)',
             "Read(./data/$dbFolder/extracted/**)",
             "Read(./data/$dbFolder/catalog/**)",
             'Glob', 'Grep',
@@ -272,7 +276,14 @@ function Test-Catalog {
             indexes = $s.indexCount; views = $s.viewCount; procedures = $s.procedureCount; functions = $s.functionCount; triggers = $s.triggerCount }
         foreach ($k in $expectCounts.Keys) { & $ok ($db.counts.$k -eq $expectCounts[$k]) "database.json: count $k" }
         & $ok ((@($db.tables | ForEach-Object id) -join ',') -eq ($ids -join ',')) 'database.json: tables do not match the export'
-        & $ok (@($rels.relationships).Count -eq @($src.relationships).Count) 'relationships.json: count'
+        # Every foreign key of the export once as "confirmed"; "inferred" relationships come on top.
+        $confirmed = @($rels.relationships | Where-Object { $_.evidence -eq 'confirmed' })
+        & $ok ($confirmed.Count -eq @($src.relationships).Count) "relationships.json: $($confirmed.Count) confirmed relationship(s), but the export has $(@($src.relationships).Count) foreign key(s)"
+        foreach ($sr in $src.relationships) {
+            & $ok (@($confirmed | Where-Object { $_.from.table -eq $sr.from.fullName -and $_.to.table -eq $sr.to.fullName }).Count -ge 1) "relationships.json: foreign key $($sr.name) ($($sr.from.fullName) -> $($sr.to.fullName)) missing"
+        }
+        # Tables outside this snapshot (a snapshot of selected tables) that a foreign key of the export points to or from.
+        $outside = @($src.relationships | ForEach-Object { $_.from.fullName; $_.to.fullName } | Where-Object { $ids -notcontains $_ } | Sort-Object -Unique)
         foreach ($d in $db.documents) {
             & $ok ((& $props $d) -eq 'id,path,table,title') "document $($d.id): properties"
             & $ok (Test-Path (Join-Path $catalog $d.path)) "document path missing: $($d.path)"
@@ -298,13 +309,16 @@ function Test-Catalog {
             }
         }
         foreach ($r in $rels.relationships) {
+            $label = if ($r.name) { $r.name } else { "$($r.from.table) -> $($r.to.table)" }
             $fromT = $db.tables | Where-Object { $_.id -eq $r.from.table } | Select-Object -First 1
             $toT = $db.tables | Where-Object { $_.id -eq $r.to.table } | Select-Object -First 1
-            if (-not $fromT -or -not $toT) { $problems.Add("relationship $($r.name): unknown table"); continue }
-            & $ok ($fromT.relatedTables -contains $r.to.table -and $toT.relatedTables -contains $r.from.table) "relationship $($r.name): relatedTables"
-            $fd = $json[$fromT.detailsPath]; $td = $json[$toT.detailsPath]
-            if ($fd) { & $ok (@($fd.relationships | Where-Object { $_.direction -eq 'outgoing' -and $_.relatedTable -eq $r.to.table }).Count -ge 1) "relationship $($r.name): missing in $($fromT.detailsPath)" }
-            if ($td) { & $ok (@($td.relationships | Where-Object { $_.direction -eq 'incoming' -and $_.relatedTable -eq $r.from.table }).Count -ge 1) "relationship $($r.name): missing in $($toT.detailsPath)" }
+            # A side outside the snapshot is allowed only for a confirmed foreign key of the export; only the other side is checked.
+            $unknown = @(@(@($r.from.table, $fromT), @($r.to.table, $toT)) | Where-Object { -not $_[1] -and -not ($r.evidence -eq 'confirmed' -and $outside -contains $_[0]) } | ForEach-Object { $_[0] })
+            if ($unknown.Count) { $problems.Add("relationship ${label}: unknown table $($unknown -join ', ')"); continue }
+            if ($fromT -and $toT) { & $ok ($fromT.relatedTables -contains $r.to.table -and $toT.relatedTables -contains $r.from.table) "relationship ${label}: relatedTables" }
+            $fd = if ($fromT) { $json[$fromT.detailsPath] }; $td = if ($toT) { $json[$toT.detailsPath] }
+            if ($fd) { & $ok (@($fd.relationships | Where-Object { $_.direction -eq 'outgoing' -and $_.relatedTable -eq $r.to.table }).Count -ge 1) "relationship ${label}: missing in $($fromT.detailsPath)" }
+            if ($td) { & $ok (@($td.relationships | Where-Object { $_.direction -eq 'incoming' -and $_.relatedTable -eq $r.from.table }).Count -ge 1) "relationship ${label}: missing in $($toT.detailsPath)" }
         }
     }
 
@@ -344,11 +358,50 @@ function Test-Catalog {
             foreach ($c in $srcTables[$id].columns) { & $ok ($text.Contains('`' + $c.name + '`')) "documentation/$(& $nameOf $id).md: column $($c.name) not documented" }
         }
     }
+
+    # Instruction files: each document has every heading of its instruction file (except headings with a {{placeholder}}
+    # or marked <!-- optional -->) and none of the instruction file's AI/EDIT/optional comments.
+    $headingsByFile = @{}
+    foreach ($t in 'database-overview.md', 'relationships.md', 'business-areas.md', 'table.md') {
+        $fence = $false
+        $headingsByFile[$t] = @(Get-Content (Join-Path $instructionsDir $t) -Encoding UTF8 | ForEach-Object {
+            if ($_ -match '^```') { $fence = -not $fence }
+            elseif (-not $fence -and $_ -match '^#{1,6} ' -and $_ -notmatch '\{\{|<!--\s*optional\s*-->') { $_.Trim() }
+        })
+    }
+    foreach ($f in $actual | Where-Object { $_ -like '*.md' }) {
+        $source = if ($f -like 'documentation/*') { 'table.md' } else { $f }
+        $text = Get-Content (Join-Path $catalog $f) -Raw -Encoding UTF8
+        if ($null -eq $text) { $text = '' }
+        & $ok ($text -notmatch '<!--\s*(AI:|EDIT:|optional\s*-->)') "${f}: an instruction comment (AI, EDIT or optional) was left in"
+        foreach ($h in $headingsByFile[$source]) {
+            & $ok ($text -match ('(?m)^' + [regex]::Escape($h) + '[ \t]*\r?$')) "${f}: heading '$h' from instructions/$source is missing"
+        }
+    }
     $problems.ToArray()
 }
 
 function Write-Problems($problems) {
     foreach ($p in $problems) { Write-Host "  - $p" -ForegroundColor Yellow }
+}
+
+# Run status for the MetaXtract page, in data\{database}\generate-docs-status.json (next to the catalog, so it is
+# not part of the agent's output): "running" while the agent works, then "passed", "failed" or "stopped".
+# pid lets the page see that a "running" window was closed.
+$script:run = $null
+function Write-RunStatus([string]$status, $problems = $null, [string]$agent = $null) {
+    $now = [DateTime]::UtcNow.ToString('o')
+    if ($status -eq 'running' -or -not $script:run) {
+        $script:run = [ordered]@{ status = $status; startedUtc = $now; finishedUtc = $null; problems = $null; agent = $(if ($agent) { $agent } else { $null }); checkOnly = [bool]$CheckOnly; pid = $PID }
+    }
+    $script:run.status = $status
+    if ($status -ne 'running') { $script:run.finishedUtc = $now; $script:run.problems = $problems }
+    try {
+        $file = Join-Path (Split-Path $catalog -Parent) 'generate-docs-status.json'
+        [IO.File]::WriteAllText($file, ($script:run | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+    } catch {
+        Write-Host "  [WARN] Could not write the run status for the MetaXtract page: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
 }
 
 # ---- Main ----
@@ -368,10 +421,14 @@ function Invoke-Main {
         return 0
     }
 
+    $missing = @('common.md', 'json-files.md', 'database-overview.md', 'relationships.md', 'business-areas.md', 'table.md') | Where-Object { -not (Test-Path (Join-Path $instructionsDir $_)) }
+    if ($missing) { throw "instructions\$($missing -join ', instructions\') was not found next to prompt.md." }
+
     Select-Database
 
     if ($CheckOnly) {
         $problems = @(Test-Catalog)
+        Write-RunStatus $(if ($problems.Count) { 'failed' } else { 'passed' }) $problems.Count
         if ($problems.Count -eq 0) { Write-Host "  $catalogLabel passed all checks." -ForegroundColor Green; return 0 }
         Write-Host "  $catalogLabel has $($problems.Count) problem(s):" -ForegroundColor Red
         Write-Problems $problems
@@ -416,6 +473,8 @@ function Invoke-Main {
     }
 
     $log = Join-Path $root ("generate-docs-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
+    # Before the snapshot of the folder, so this file does not count as changed by the agent.
+    Write-RunStatus 'running' -agent $chosen.Command
     $inputBefore = Get-InputHashes
     $snapshotBefore = Get-Snapshot
 
@@ -447,6 +506,7 @@ function Invoke-Main {
     $problems += @(Test-Catalog)
 
     "`r`nChecks: " + $(if ($problems.Count) { $problems -join "`r`n" } else { 'all passed' }) | Add-Content $log
+    Write-RunStatus $(if ($problems.Count) { 'failed' } else { 'passed' }) $problems.Count
     if ($problems.Count -eq 0) {
         Write-Host "  Done: $catalogLabel was generated and passed all checks." -ForegroundColor Green
         return 0
@@ -467,6 +527,9 @@ try {
     Write-Host "  [ERROR] $($_.Exception.Message)" -ForegroundColor Red
     Write-Verbose $_.ScriptStackTrace
     $exitCode = 1
+} finally {
+    # An error or Ctrl+C while the agent ran: the page must not keep showing "running".
+    if ($script:run -and $script:run.status -eq 'running') { Write-RunStatus 'stopped' }
 }
 if (-not $NoPause -and -not $List -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
     Write-Host ''

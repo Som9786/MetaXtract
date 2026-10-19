@@ -23,8 +23,6 @@ const MarkdownView = lazy(() => import('./MarkdownView'));
 const THEME_STORAGE = 'metaxtract.theme';
 const POLL_MS = 5000;
 const BUSY_POLL_MS = 1500;
-/** Database-level files in the AI catalog besides tables/{name}.json and documentation/{name}.md (see the prompt). */
-const AI_DATABASE_FILES = 6;
 const PREVIEW_LIMIT = 200_000;
 
 // ---- Browser storage (best effort: private windows or blocked storage just skip it) ----
@@ -120,7 +118,7 @@ const KIND_LABEL: Record<GeneratedFile['kind'], string> = {
   tableData: 'Sample data',
   markdown: 'Markdown',
   aiDocument: 'AI document (Markdown)',
-  uiData: 'UI data (JSON)',
+  uiData: 'JSON file',
   other: 'Other',
 };
 
@@ -466,8 +464,10 @@ function Workspace({
   );
 
   // AI documentation status: polled while the backend is online to follow Generate-Docs, which runs outside the
-  // app, and reloaded whenever a new snapshot exists. A failed load keeps the last status shown.
+  // app (faster while it runs, so the files and the card keep up), and reloaded whenever a new snapshot exists.
+  // A failed load keeps the last status shown.
   const lastAiDocs = useRef('');
+  const aiGenerating = aiDocs?.run?.status === 'running';
   const refreshAiDocs = usePolling(
     () => Promise.all([api.aiDocs(), api.aiFiles()]),
     ([info, list]) => {
@@ -476,8 +476,25 @@ function Workspace({
         setAiFiles(list.files);
       }
     },
-    { intervalMs: POLL_MS, enabled: online === true },
+    { intervalMs: aiGenerating ? BUSY_POLL_MS : POLL_MS, enabled: online === true },
   );
+
+  // Say so when a Generate-Docs run that this page watched ends.
+  const currentAiPhase = aiPhase(aiDocs);
+  const previousAiPhase = useRef(currentAiPhase);
+  useEffect(() => {
+    const before = previousAiPhase.current;
+    previousAiPhase.current = currentAiPhase;
+    if (before !== 'generating' || currentAiPhase === 'generating') return;
+    showToast(
+      currentAiPhase === 'done'
+        ? 'AI documentation done: all files generated and checked.'
+        : `Generate-Docs ended: ${AI_PHASE_LABEL[currentAiPhase].toLowerCase()}. See the AI documentation card.`,
+    );
+  }, [currentAiPhase, showToast]);
+  const aiNavNote = ['generating', 'outOfDate', 'failed', 'stopped', 'incomplete', 'notChecked'].includes(currentAiPhase)
+    ? AI_PHASE_LABEL[currentAiPhase].toLowerCase()
+    : '';
   const snapshotAt = status?.generatedAtUtc;
   useEffect(() => {
     if (snapshotAt) void refreshAiDocs(false);
@@ -654,7 +671,7 @@ function Workspace({
                   Database connection
                 </button>
                 <button type="button" className="btn ghost small" onClick={() => scrollTo('ai-docs')}>
-                  AI documentation{aiDocs?.catalog.outOfDate ? ' (out of date)' : ''}
+                  AI documentation{aiNavNote ? ` (${aiNavNote})` : ''}
                 </button>
                 <button type="button" className="btn ghost small" onClick={() => scrollTo('ai-files')}>
                   AI catalog files{aiFiles.length ? ` (${aiFiles.length})` : ''}
@@ -730,7 +747,7 @@ function Workspace({
               <FilesCard
                 id="ai-files"
                 title="AI catalog files"
-                hint={`Business documentation and UI data written by the AI agent · data\\${dbFolder}\\catalog`}
+                hint={`Business documentation (Markdown) and JSON files written by the AI agent · data\\${dbFolder}\\catalog`}
                 emptyTitle="No AI documentation yet"
                 emptyText="Run Generate-Docs (see the AI documentation card) to write it from the snapshot."
                 files={aiFiles}
@@ -915,7 +932,7 @@ function Metrics({
   const last = status?.generatedAtUtc;
   const lastStatus = status?.lastGeneration?.status;
   const docs = aiFiles.filter((f) => f.kind === 'aiDocument').length;
-  const aiState = !catalog?.exists ? null : catalog.outOfDate ? 'Out of date' : 'Up to date';
+  const phase = aiPhase(aiDocs);
   // Coverage bars are measured against the live total; before it is known, against the documented tables.
   const denominator = total ?? Math.max(extracted, aiTables, 1);
 
@@ -925,11 +942,11 @@ function Metrics({
   const extractDone = progress ? progress.filesDone : files.length;
   const extractPlanned = progress ? progress.filesPlanned : total != null ? total * 2 + 1 : null;
 
-  // AI catalog files: the files written since the latest snapshot, against what the prompt asks for
-  // (database-level files plus a UI data file and a document per extracted table).
-  const snapshotAt = status?.generatedAtUtc ? Date.parse(status.generatedAtUtc) : null;
-  const aiDone = snapshotAt != null ? aiFiles.filter((f) => Date.parse(f.lastModifiedUtc) >= snapshotAt).length : aiFiles.length;
-  const aiPlanned = extracted > 0 ? AI_DATABASE_FILES + extracted * 2 : null;
+  // AI catalog files: the expected files written since the latest snapshot, against what the prompt asks for
+  // (database-level files plus a JSON file and a document per extracted table), as counted by the backend.
+  const aiDone = catalog?.presentFiles ?? 0;
+  const aiPlanned = catalog?.expectedFiles || null;
+  const aiShown = catalog?.exists === true || phase === 'generating';
 
   return (
     <section aria-label="Database summary" className="metrics">
@@ -951,7 +968,7 @@ function Metrics({
       />
       <Metric icon="grid" tag="Coverage" name="Tables covered">
         <CoverageBar label="Snapshot" value={extracted} total={denominator} known={total != null} />
-        <CoverageBar label="AI catalog" value={aiTables} total={denominator} known={total != null} tone={aiState === 'Out of date' ? 'orange' : undefined} />
+        <CoverageBar label="AI catalog" value={aiTables} total={denominator} known={total != null} tone={phase === 'outOfDate' ? 'orange' : undefined} />
       </Metric>
       <Metric
         icon="file"
@@ -972,14 +989,20 @@ function Metrics({
       />
       <Metric
         icon="lightning"
-        tone={aiState === 'Up to date' ? 'green' : 'orange'}
+        tone={phase === 'done' ? 'green' : 'orange'}
         tag="AI catalog"
         name="AI catalog files"
-        value={catalog?.exists ? formatNumber(aiDone) : '—'}
+        value={aiShown ? formatNumber(aiDone) : '—'}
         done={aiDone}
-        planned={catalog?.exists ? aiPlanned : null}
-        barTone={aiState === 'Up to date' ? undefined : 'orange'}
-        desc={catalog?.exists && catalog.updatedUtc ? `${formatWhen(catalog.updatedUtc)} · ${aiState} · ${docs} docs` : 'Run Generate-Docs'}
+        planned={aiShown ? aiPlanned : null}
+        barTone={phase === 'done' ? undefined : 'orange'}
+        desc={
+          phase === 'generating'
+            ? `Generating · ${formatNumber(Math.max((aiPlanned ?? 0) - aiDone, 0))} files to go`
+            : catalog?.exists && catalog.updatedUtc
+              ? `${formatWhen(catalog.updatedUtc)} · ${AI_PHASE_LABEL[phase]} · ${docs} docs`
+              : 'Run Generate-Docs'
+        }
       />
     </section>
   );
@@ -1497,6 +1520,40 @@ function RunCard({
 
 // ---- AI documentation ----
 
+type AiPhase = 'unknown' | 'noSnapshot' | 'generating' | 'notGenerated' | 'outOfDate' | 'failed' | 'stopped' | 'incomplete' | 'notChecked' | 'done';
+
+/** Short label of each phase (badge and AI catalog tile). */
+const AI_PHASE_LABEL: Record<AiPhase, string> = {
+  unknown: 'Checking…',
+  noSnapshot: 'Snapshot needed',
+  generating: 'Generating…',
+  notGenerated: 'Not generated yet',
+  outOfDate: 'Out of date',
+  failed: 'Check failed',
+  stopped: 'Stopped',
+  incomplete: 'Incomplete',
+  notChecked: 'Not checked',
+  done: 'Done',
+};
+
+/**
+ * Where the AI documentation stands. "done" only when every file the prompt asks for exists, was written after
+ * the snapshot, and Generate-Docs checked it after the last file was written and found no problems.
+ */
+function aiPhase(info: AiDocsStatus | null): AiPhase {
+  if (!info) return 'unknown';
+  if (!info.snapshot.exists) return 'noSnapshot';
+  const { catalog: c, run } = info;
+  if (run?.status === 'running') return 'generating';
+  if (!c.exists) return 'notGenerated';
+  if (c.outOfDate) return 'outOfDate';
+  // A run's result only describes the files as they were when it finished.
+  const current = run?.finishedUtc != null && c.updatedUtc != null && Date.parse(run.finishedUtc) >= Date.parse(c.updatedUtc);
+  if (current && run.status === 'failed') return 'failed';
+  if (!c.complete) return current && run.status === 'stopped' ? 'stopped' : 'incomplete';
+  return current && run.status === 'passed' ? 'done' : 'notChecked';
+}
+
 function AiDocsCard({
   info,
   online,
@@ -1511,21 +1568,29 @@ function AiDocsCard({
   onCopy: (text: string) => void;
 }) {
   const c = info?.catalog;
+  const run = info?.run ?? null;
+  const phase = aiPhase(info);
   const snapshotDone = info?.snapshot.exists === true;
-  const docsDone = c?.exists === true;
-  const upToDate = docsDone && !c.outOfDate;
+  const files = c ? `${c.presentFiles} of ${c.expectedFiles} files` : '';
+  const problems = `${run?.problems ?? 0} problem${run?.problems === 1 ? '' : 's'}`;
 
-  const [tone, title, text] = !info
-    ? ['wait', online === false ? 'Not running' : 'Checking…', 'The status appears once MetaXtract responds.']
-    : !snapshotDone
-      ? ['todo', 'Snapshot needed', 'The AI documentation is written from the snapshot, so generate one first.']
-      : !docsDone
-        ? ['todo', 'Not generated yet', 'Run Generate-Docs below to write the business documentation.']
-        : c.outOfDate
-          ? ['todo', 'Out of date', 'The snapshot has changed since the documentation was written. Run Generate-Docs again.']
-          : ['ok', 'Up to date', `${c.fileCount} files, listed under AI catalog files.`];
+  const tone = phase === 'done' ? 'ok' : phase === 'generating' ? 'busy' : phase === 'unknown' ? 'wait' : 'todo';
+  const title = phase === 'unknown' && online === false ? 'Not running' : AI_PHASE_LABEL[phase];
+  const text: Record<AiPhase, string> = {
+    unknown: 'The status appears once MetaXtract responds.',
+    noSnapshot: 'The AI documentation is written from the snapshot, so generate one first.',
+    generating: `Generate-Docs is running${run?.agent ? ` (${run.agent})` : ''}: ${files} written so far. This card updates by itself.`,
+    notGenerated: 'Run Generate-Docs below to write the business documentation.',
+    outOfDate: 'The snapshot has changed since the documentation was written. Run Generate-Docs again.',
+    failed: `Generate-Docs found ${problems} in the result. See its log in the MetaXtract folder, then run it again.`,
+    stopped: `Generate-Docs stopped before it finished (${files}). Run it again.`,
+    incomplete: `Only ${files} are there. Run Generate-Docs again.`,
+    notChecked: 'All files are there but were not checked after they were written. Run the command below with -CheckOnly.',
+    done: `All ${c?.expectedFiles ?? 0} files written and checked, listed under AI catalog files.`,
+  };
 
   // Step state: done, current (the next thing to do) or upcoming.
+  const filesDone = c?.complete === true && !c.outOfDate && phase !== 'generating';
   const steps: { title: string; text: string; state: 'done' | 'current' | 'upcoming' }[] = [
     {
       title: 'Snapshot',
@@ -1534,13 +1599,20 @@ function AiDocsCard({
     },
     {
       title: 'Generate-Docs',
-      text: docsDone ? formatDateTime(c.updatedUtc) : 'Run the command below',
-      state: upToDate ? 'done' : snapshotDone ? 'current' : 'upcoming',
+      text: phase === 'generating' ? `Running · ${files}` : filesDone ? formatDateTime(c.updatedUtc) : c?.exists ? files : 'Run the command below',
+      state: filesDone ? 'done' : snapshotDone ? 'current' : 'upcoming',
     },
     {
       title: 'Checked',
-      text: upToDate ? 'Passed, up to date' : 'Checked when Generate-Docs ends',
-      state: upToDate ? 'done' : 'upcoming',
+      text:
+        phase === 'done'
+          ? `Passed · ${formatDateTime(run?.finishedUtc)}`
+          : phase === 'failed'
+            ? `Failed · ${problems}`
+            : phase === 'notChecked'
+              ? 'Run with -CheckOnly'
+              : 'Checked when Generate-Docs ends',
+      state: phase === 'done' ? 'done' : phase === 'failed' || phase === 'notChecked' ? 'current' : 'upcoming',
     },
   ];
   const quote = (s: string) => (/\s/.test(s) ? `"${s}"` : s);
@@ -1551,7 +1623,7 @@ function AiDocsCard({
       <div className="card-head">
         <div>
           <h2 id="ai-docs-title">AI documentation</h2>
-          <p className="hint">An AI agent turns the snapshot into business documentation and UI data.</p>
+          <p className="hint">An AI agent turns the snapshot into business documentation and JSON files.</p>
         </div>
         <span className={`ai-badge ${tone}`}>
           <span className="dot" />
@@ -1559,7 +1631,7 @@ function AiDocsCard({
         </span>
       </div>
       <div className="card-body">
-        <p className="ai-status-text">{text}</p>
+        <p className="ai-status-text">{text[phase]}</p>
 
         <ol className="ai-track" aria-label="Progress">
           {steps.map((s, i) => (

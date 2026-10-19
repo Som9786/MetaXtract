@@ -31,6 +31,14 @@ public sealed class AiDocsController(AiDocumentation aiDocs, DocumentStore store
             && (catalog.UpdatedUtc < exportedUtc
                 || (exportName is not null && catalog.DatabaseName is not null && !string.Equals(exportName, catalog.DatabaseName, StringComparison.OrdinalIgnoreCase)));
 
+        // Complete when every file the prompt asks for the snapshot's tables exists and was written after the snapshot.
+        var expected = index is null ? [] : AiDocumentation.ExpectedCatalogFiles(index.Tables.Select(t => t.FullName));
+        var written = aiDocs.ListCatalogFiles()
+            .Where(f => exportedUtc is null || f.LastModifiedUtc >= exportedUtc)
+            .Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var present = expected.Count(written.Contains);
+        var run = aiDocs.ReadLastRun();
+
         return Ok(new
         {
             catalog = new
@@ -42,7 +50,11 @@ public sealed class AiDocsController(AiDocumentation aiDocs, DocumentStore store
                 catalog.TableCount,
                 outOfDate,
                 directory = aiDocs.CatalogPath,
+                expectedFiles = expected.Count,
+                presentFiles = present,
+                complete = expected.Count > 0 && present == expected.Count,
             },
+            run,
             snapshot = new { exists = index is not null, generatedAtUtc = exportedUtc, database = exportName },
             agents = installed.Where(a => a.Supported).Select(a => new { a.Command, a.Name, a.Tested }),
             unsupportedAgents = installed.Where(a => !a.Supported).Select(a => new { a.Command, a.Name }),
@@ -52,7 +64,7 @@ public sealed class AiDocsController(AiDocumentation aiDocs, DocumentStore store
         });
     }
 
-    /// <summary>Files in the AI documentation catalog (Markdown documents and UI data).</summary>
+    /// <summary>Files in the AI documentation catalog (Markdown documents and JSON files).</summary>
     [HttpGet("files")]
     [Authorize(Policy = AuthPolicies.ReadMetadata)]
     [ProducesResponseType(StatusCodes.Status200OK)]
