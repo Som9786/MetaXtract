@@ -68,6 +68,12 @@ public sealed class TableInfo
     public const string UnknownRowCountSource = "unknown:never-analyzed";
 
     public bool RowCountKnown => RowCountSource != UnknownRowCountSource;
+
+    /// <summary><see cref="RowCountSource"/> of a table in a schema-only run: the row count is left out of the output.</summary>
+    public const string OmittedRowCountSource = "omitted:schemaOnly";
+
+    /// <summary>The row count as written to the output: null when it was omitted (schema-only run).</summary>
+    public long? ReportedRowCount => RowCountSource == OmittedRowCountSource ? null : RowCount;
     public string? TemporalType { get; init; }
     public bool IsPartitioned { get; init; }
     public string? Description { get; set; }

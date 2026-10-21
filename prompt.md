@@ -12,6 +12,11 @@ that one). Read and write only that database's folders. Document every table in 
 - `data/{database}/extracted/database.json`: database overview, metadata and inventory.
 - `data/{database}/extracted/{schema}.{table}.json`: table schemas, columns, keys, constraints and relationships.
 - `data/{database}/extracted/{schema}.{table}.data.json`: sanitized sample rows, sampling metadata and profiles.
+  Check `generation.settings` in `extracted/database.json` first:
+  - `schemaOnly: true`: no table data was read. There are no data files and row counts are `null`; document
+    from structure, names, keys and relationships only, and say in each document that no sample data was used.
+  - `sanitized: false`: sample values are **not masked**. Columns with sanitization action `notMasked` hold real
+    sensitive values. Use them only to understand the data; never copy them into any output.
 - `instructions/`: how to do the work and what each output file contains. Read `instructions/common.md` first; it
   explains how to use the other instruction files.
 

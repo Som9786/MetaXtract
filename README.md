@@ -274,10 +274,12 @@ looked up in `database.json`, never built from the URL.
 | | `CatalogDirectory` | `data/{database}/catalog` | AI documentation written by Generate-Docs, shown read-only on the page; development uses `../../data/{database}/catalog` |
 | | `IncludeModuleDefinitions` | `true` | Trigger source code in table JSON |
 | | `RemoveStaleFiles` | `true` | Deletes files of dropped tables, only after a fully successful run |
+| | `SchemaOnly` | `false` | Structure files only: no sample rows, statistics or row counts (no table data is read). The run deletes the data files of the tables it writes. The page can override it for one run. |
 | `Sampling` | `MaxRowsPerTable` | `100` | |
 | | `MaxStringLength` | `500` | Longer values are truncated |
 | | `FullProfileMaxRows` | `1000000` | Above this, statistics come from the sample only |
-| `Sanitization` | `MaskingKey` | random per process | **Secret.** HMAC key for mask tokens. Set it so tokens stay the same between runs. |
+| `Sanitization` | `Enabled` | `true` | `false` writes sample values unmasked and skips free-text scrubbing. Sensitive columns are still flagged (action `notMasked`); credential columns and `ExcludeColumns` are still never read. The page can override it for one run. |
+| | `MaskingKey` | random per process | **Secret.** HMAC key for mask tokens. Set it so tokens stay the same between runs. |
 | | `ExcludeColumns` / `MaskColumns` / `AllowColumns` | `[]` | Patterns such as `dbo.Users.Notes`, `*.Comment*`, or a bare column name |
 | | `ScrubFreeText` | `true` | Redacts emails, phone numbers, cards, national IDs, IPs, tokens and `password=` values found inside text |
 | `Security` | `UserName` | `admin` | The sign-in user name (not case-sensitive) |

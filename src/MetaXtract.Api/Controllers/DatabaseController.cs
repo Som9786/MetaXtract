@@ -89,10 +89,12 @@ public sealed class DatabaseController(
                 database.ExactRowCounts,
                 documentationOptions.Value.IncludeModuleDefinitions,
                 documentationOptions.Value.RemoveStaleFiles,
+                documentationOptions.Value.SchemaOnly,
             },
             sampling = new { sampling.MaxRowsPerTable, sampling.MaxStringLength, sampling.FullProfileMaxRows },
             sanitization = new
             {
+                sanitization.Enabled,
                 sanitization.ScrubFreeText,
                 maskingKeyConfigured = !string.IsNullOrEmpty(sanitization.MaskingKey),
                 excludeColumns = sanitization.ExcludeColumns.Count,
@@ -174,7 +176,8 @@ public sealed class DatabaseController(
         try
         {
             // Not bound to the request: a client disconnect should not abandon a half-finished run.
-            var result = await generator.GenerateAsync(request?.Tables, lifetime.ApplicationStopping);
+            var result = await generator.GenerateAsync(request?.Tables,
+                new GenerationRunOptions(request?.SchemaOnly, request?.Sanitize), lifetime.ApplicationStopping);
             return Ok(result);
         }
         catch (TableSelectionException ex)
@@ -299,5 +302,8 @@ public sealed class DatabaseController(
         statusCode: StatusCodes.Status404NotFound, title: "Not generated");
 }
 
-/// <summary>Body of POST /api/database/generate. No body or an empty list means all tables.</summary>
-public sealed record GenerateRequest(IReadOnlyList<string>? Tables);
+/// <summary>
+/// Body of POST /api/database/generate. No body or an empty list means all tables. SchemaOnly and Sanitize
+/// override Documentation:SchemaOnly and Sanitization:Enabled for this run only; null keeps the configured value.
+/// </summary>
+public sealed record GenerateRequest(IReadOnlyList<string>? Tables, bool? SchemaOnly = null, bool? Sanitize = null);

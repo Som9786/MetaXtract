@@ -187,7 +187,8 @@ the same order as `tables`; `path` and `detailsPath` are relative to `data/{data
 business area in `business-areas.json`, and its `businessArea` in `database.json` and in its
 `tables/{name}.json` file names that same area; use an area such as "Other" only when no grouping is
 defensible, and explain it in `business-areas.md`. `foreignKey` is `null` for columns that do not reference
-another table. For a relationship from a composite key, list every column in order. `relatedTables` in
+another table. `rowCount` is the export's `table.rowCount`; in a schema-only snapshot it is `null`, and then
+`rowCountExact` and `counts.rows` are `null` too. For a relationship from a composite key, list every column in order. `relatedTables` in
 `database.json` lists confirmed and inferred neighbours together; `relationships.json` says which is which,
 and every relationship there also appears, from each side, in the two tables' `tables/{name}.json` files.
 

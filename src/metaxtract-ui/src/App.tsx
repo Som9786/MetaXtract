@@ -9,6 +9,7 @@ import {
   type BackendStatus,
   type GeneratedFile,
   type GenerationResult,
+  type RunOptions,
   type GenerationSummary,
   type AvailableTables,
   type Session,
@@ -425,6 +426,9 @@ function Workspace({
   // Table selection for the next run; remembered per database in this browser.
   const [tableMode, setTableMode] = useState<TableMode>('all');
   const [selectedTables, setSelectedTables] = useState<string[]>([]);
+  // Schema-only / sanitize choices changed on the page for the next run; null = the configured defaults.
+  // Never remembered: each run after the next one starts from the configuration again.
+  const [runOverride, setRunOverride] = useState<RunOptions | null>(null);
   const [available, setAvailable] = useState<AvailableTables | null>(null);
   const [availableError, setAvailableError] = useState<string | null>(null);
   const [loadingTables, setLoadingTables] = useState(false);
@@ -515,6 +519,8 @@ function Workspace({
 
   const canGenerate = online === true && mayGenerate && !busy;
   const summary: GenerationSummary | null = result ?? status?.lastGeneration ?? null;
+  const configuredRun: RunOptions = { schemaOnly: config?.extraction.schemaOnly ?? false, sanitize: config?.sanitization.enabled ?? true };
+  const runOptions = runOverride ?? configuredRun;
 
   // Restore the remembered selection when the database is known (and whenever it changes).
   const database = status?.database ?? null;
@@ -578,10 +584,17 @@ function Workspace({
     setError(null);
     setResult(null);
     try {
-      const r = await api.generate(tables);
+      // Only send what was changed on the page; the backend fills in the configured defaults.
+      const r = await api.generate(tables, runOverride ?? undefined);
       setResult(r);
+      setRunOverride(null);
       const scope = r.selectedTables ? `${r.tableCount} selected table${r.tableCount === 1 ? '' : 's'}` : `all ${r.tableCount} tables`;
-      showToast(r.status === 'Succeeded' ? `Snapshot generated for ${scope}.` : `Snapshot finished (${statusLabel(r.status).toLowerCase()}) for ${scope}.`);
+      const mode = r.schemaOnly ? ' (structure only)' : r.sanitized ? '' : ' (not sanitized)';
+      showToast(
+        r.status === 'Succeeded'
+          ? `Snapshot generated for ${scope}${mode}.`
+          : `Snapshot finished (${statusLabel(r.status).toLowerCase()}) for ${scope}${mode}.`,
+      );
       if (available) void loadTables();
     } catch (e) {
       setError(errorText(e));
@@ -711,6 +724,9 @@ function Workspace({
                 availableError={availableError}
                 loadingTables={loadingTables}
                 onReloadTables={() => void loadTables()}
+                runOptions={runOptions}
+                configuredRun={config ? configuredRun : null}
+                onRunOptions={(o) => setRunOverride(o.schemaOnly === configuredRun.schemaOnly && o.sanitize === configuredRun.sanitize ? null : o)}
                 onHelp={() => setDialog({ kind: 'guide' })}
                 onCopy={(p) => void copyPath(p)}
               />
@@ -770,6 +786,7 @@ function Workspace({
       {dialog?.kind === 'confirmAll' && (
         <ConfirmAllDialog
           available={available}
+          runOptions={runOptions}
           loading={loadingTables}
           error={availableError}
           onCancel={() => setDialog(null)}
@@ -1109,8 +1126,12 @@ function GenerateCard(props: {
   availableError: string | null;
   loadingTables: boolean;
   onReloadTables: () => void;
+  runOptions: RunOptions;
+  /** The configured defaults; null until the configuration has loaded. */
+  configuredRun: RunOptions | null;
+  onRunOptions: (options: RunOptions) => void;
 }) {
-  const { online, mayGenerate, busy, canGenerate, hasFiles, error, tableMode, selectedTables } = props;
+  const { online, mayGenerate, busy, canGenerate, hasFiles, error, tableMode, selectedTables, runOptions } = props;
   const selectionCount = tableMode === 'selected' ? selectedTables.length : 0;
 
   const [ready, title, text] =
@@ -1168,11 +1189,19 @@ function GenerateCard(props: {
             disabled={busy}
           />
         )}
+        {mayGenerate && online === true && (
+          <RunOptionsPanel options={runOptions} configured={props.configuredRun} onChange={props.onRunOptions} disabled={busy} />
+        )}
         <FormError error={error} />
         <PathBox label="Output folder" path={props.outputDirectory} onCopy={props.onCopy} />
         <div className="section-footer generate-footer">
           <span className="foot-info">
-            <Icon name="shield" /> Nothing in the database is changed. Sensitive values are masked or removed before anything is saved.
+            <Icon name="shield" /> Nothing in the database is changed.{' '}
+            {runOptions.schemaOnly
+              ? 'Structure only: no table data is read.'
+              : runOptions.sanitize
+                ? 'Sensitive values are masked or removed before anything is saved.'
+                : 'Sanitization is off: sample values are saved unmasked.'}
           </span>
           <button type="button" className="btn primary" disabled={!canGenerate} onClick={props.onGenerate}>
             <Icon name="play" />
@@ -1181,6 +1210,63 @@ function GenerateCard(props: {
         </div>
       </div>
     </section>
+  );
+}
+
+/**
+ * Schema-only and sanitization switches for the next run. They start from the configuration
+ * (Documentation:SchemaOnly, Sanitization:Enabled); a change applies to the next run only.
+ */
+function RunOptionsPanel({
+  options,
+  configured,
+  onChange,
+  disabled,
+}: {
+  options: RunOptions;
+  configured: RunOptions | null;
+  onChange: (options: RunOptions) => void;
+  disabled: boolean;
+}) {
+  const changed = configured !== null && (options.schemaOnly !== configured.schemaOnly || options.sanitize !== configured.sanitize);
+  return (
+    <fieldset className="run-options" disabled={disabled || configured === null}>
+      <legend>Snapshot options</legend>
+      <label className="run-option">
+        <input type="checkbox" checked={options.schemaOnly} onChange={(e) => onChange({ ...options, schemaOnly: e.target.checked })} />
+        <span>
+          <strong>Structure only</strong>
+          <span className="muted-text">Tables, columns, keys and relationships. No sample rows, statistics or row counts.</span>
+        </span>
+      </label>
+      <label className="run-option">
+        <input
+          type="checkbox"
+          checked={options.schemaOnly || options.sanitize}
+          disabled={options.schemaOnly}
+          onChange={(e) => onChange({ ...options, sanitize: e.target.checked })}
+        />
+        <span>
+          <strong>Mask sensitive values</strong>
+          <span className="muted-text">
+            {options.schemaOnly
+              ? 'Not needed: no table data is read.'
+              : 'Sensitive columns are masked and personal data in free text is removed. Credential columns are never read.'}
+          </span>
+        </span>
+      </label>
+      {!options.schemaOnly && !options.sanitize && (
+        <p className="run-options-warn" role="alert">
+          <Icon name="alert" /> Sample values, including sensitive columns, are saved unmasked. Those columns are still flagged in the files.
+          Only use this where real data may be stored and shared with the AI agent.
+        </p>
+      )}
+      <p className="muted-text run-options-note">
+        {changed
+          ? 'Changed for the next run only; afterwards the settings from appsettings.json apply again.'
+          : 'Defaults from appsettings.json (Documentation:SchemaOnly, Sanitization:Enabled). A change applies to the next run only.'}
+      </p>
+    </fieldset>
   );
 }
 
@@ -1399,12 +1485,14 @@ function TableScope({
 
 function ConfirmAllDialog({
   available,
+  runOptions,
   loading,
   error,
   onCancel,
   onConfirm,
 }: {
   available: AvailableTables | null;
+  runOptions: RunOptions;
   loading: boolean;
   error: string | null;
   onCancel: () => void;
@@ -1431,8 +1519,10 @@ function ConfirmAllDialog({
         <FormError error={`The tables could not be counted${error ? `: ${error}` : ''}. You can still generate all tables.`} />
       )}
       <p className="muted-text">
-        Every table's structure and sanitized sample rows are read and all snapshot files are replaced. Large databases can
-        take several minutes. To read only some tables, cancel and choose <em>Selected tables</em>.
+        {runOptions.schemaOnly
+          ? "Every table's structure is read (no table data) and all snapshot files are replaced."
+          : `Every table's structure and ${runOptions.sanitize ? 'sanitized' : 'unmasked (not sanitized)'} sample rows are read and all snapshot files are replaced.`}{' '}
+        Large databases can take several minutes. To read only some tables, cancel and choose <em>Selected tables</em>.
       </p>
       <div className="modal-foot">
         <button type="button" className="btn secondary" onClick={onCancel}>
@@ -1460,6 +1550,9 @@ function RunCard({
 }) {
   const ok = summary.status === 'Succeeded';
   const issues = summary.errors.length + summary.warnings.length;
+  // Runs from before these options existed have neither value: they were full, sanitized runs.
+  const schemaOnly = summary.schemaOnly ?? summary.settings?.schemaOnly ?? false;
+  const sanitized = summary.sanitized ?? summary.settings?.sanitized ?? true;
   return (
     <section className="card" aria-labelledby="run-title">
       <div className="card-head">
@@ -1473,6 +1566,10 @@ function RunCard({
             <p className="hint run-scope" title={selectedTables.join(', ')}>
               Selected tables only: {selectedTables.join(', ')}. Other tables kept their files.
             </p>
+          )}
+          {schemaOnly && <p className="hint">Structure only: no sample rows, statistics or row counts.</p>}
+          {!schemaOnly && !sanitized && (
+            <p className="hint warn-text">Not sanitized: the data files hold unmasked sample values.</p>
           )}
         </div>
         <span className={`run-badge${ok ? ' ok' : ''}`}>{statusLabel(summary.status)}</span>
@@ -2102,6 +2199,7 @@ function ConfigurationDialog({ config, online, onClose }: { config: BackendConfi
             <Detail label="Exact row counts (during snapshot)" value={yesNo(config.extraction.exactRowCounts)} />
             <Detail label="Trigger source code" value={yesNo(config.extraction.includeModuleDefinitions)} />
             <Detail label="Delete files of removed tables" value={yesNo(config.extraction.removeStaleFiles)} />
+            <Detail label="Structure only (default for Generate)" value={yesNo(config.extraction.schemaOnly)} />
           </ConfigSection>
           <ConfigSection title="Sampling">
             <Detail label="Rows per table" value={formatNumber(config.sampling.maxRowsPerTable)} />
@@ -2109,6 +2207,10 @@ function ConfigurationDialog({ config, online, onClose }: { config: BackendConfi
             <Detail label="Full table profile up to" value={`${formatNumber(config.sampling.fullProfileMaxRows)} rows`} />
           </ConfigSection>
           <ConfigSection title="Sanitization">
+            <Detail
+              label="Sanitization (default for Generate)"
+              value={config.sanitization.enabled ? 'On' : <span className="warn-text">Off (sample values saved unmasked)</span>}
+            />
             <Detail label="Free-text scrubbing" value={yesNo(config.sanitization.scrubFreeText)} />
             <Detail
               label="Masking key"

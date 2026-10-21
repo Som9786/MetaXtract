@@ -62,6 +62,12 @@ public sealed class DocumentationOptions
     public bool RemoveStaleFiles { get; set; } = true;
 
     /// <summary>
+    /// Write only the structure files: no table data is read, so there are no sample rows, statistics or row
+    /// counts. The default for a run; the page can override it for one run.
+    /// </summary>
+    public bool SchemaOnly { get; set; }
+
+    /// <summary>
     /// Full path of a configured folder: <see cref="DatabasePlaceholder"/> becomes <paramref name="database"/> as a
     /// folder name (see <see cref="DatabaseFolderName"/>), then relative paths are resolved against <paramref name="contentRoot"/>.
     /// </summary>
@@ -109,6 +115,13 @@ public sealed class SamplingOptions
 public sealed class SanitizationOptions
 {
     public const string SectionName = "Sanitization";
+
+    /// <summary>
+    /// Mask sensitive columns and scrub free text. When false, sensitive columns are still classified and flagged
+    /// but their values are written as read; credential columns and <see cref="ExcludeColumns"/> are still never
+    /// read. The default for a run; the page can override it for one run.
+    /// </summary>
+    public bool Enabled { get; set; } = true;
 
     /// <summary>
     /// Secret key for deterministic HMAC mask tokens. Store in user-secrets / environment variables.

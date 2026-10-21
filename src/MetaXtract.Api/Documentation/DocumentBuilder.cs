@@ -156,7 +156,7 @@ public static partial class DocumentBuilder
                 ObjectId = table.ObjectId,
                 CreateDate = table.CreateDate,
                 ModifyDate = table.ModifyDate,
-                RowCount = table.RowCount,
+                RowCount = table.ReportedRowCount,
                 RowCountSource = table.RowCountSource,
                 TemporalType = table.TemporalType,
                 IsPartitioned = table.IsPartitioned,

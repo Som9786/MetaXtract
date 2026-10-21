@@ -19,7 +19,18 @@ export interface GenerationSummary {
   warnings: string[];
   errors: GenerationError[];
   /** Present in the last run read from database.json; tableSelection is null for a run over all tables. */
-  settings?: { tableSelection?: string[] | null };
+  settings?: { tableSelection?: string[] | null; schemaOnly?: boolean; sanitized?: boolean };
+  /** Set on a fresh result; for the last run read from database.json see settings. */
+  schemaOnly?: boolean;
+  sanitized?: boolean;
+}
+
+/** Per-run choices sent with Generate; they override Documentation:SchemaOnly and Sanitization:Enabled for that run only. */
+export interface RunOptions {
+  /** Structure files only: no sample rows, statistics or row counts. */
+  schemaOnly: boolean;
+  /** Mask sensitive values and scrub free text. */
+  sanitize: boolean;
 }
 
 export interface BackendStatus {
@@ -43,6 +54,8 @@ export interface GenerationResult extends GenerationSummary {
   outputDirectory: string;
   /** Tables this run wrote; null when it covered all tables. */
   selectedTables: string[] | null;
+  schemaOnly: boolean;
+  sanitized: boolean;
 }
 
 export interface AvailableTable {
@@ -95,9 +108,13 @@ export interface BackendConfiguration {
     exactRowCounts: boolean;
     includeModuleDefinitions: boolean;
     removeStaleFiles: boolean;
+    /** Default for Generate (Documentation:SchemaOnly). */
+    schemaOnly: boolean;
   };
   sampling: { maxRowsPerTable: number; maxStringLength: number; fullProfileMaxRows: number };
   sanitization: {
+    /** Default for Generate (Sanitization:Enabled). */
+    enabled: boolean;
     scrubFreeText: boolean;
     maskingKeyConfigured: boolean;
     excludeColumns: number;
@@ -244,9 +261,16 @@ export const api = {
   /** One AI catalog file; every AI catalog file (JSON and Markdown) can contain sample values and needs the DataReader permission. */
   aiFileContent: async (path: string) =>
     (await send(`/api/ai-docs/files/content?path=${encodeURIComponent(path)}`, undefined, AI_FILE_FORBIDDEN)).blob(),
-  /** Generates all tables, or only `tables` (schema.table) when given; other tables' files are kept. */
-  generate: (tables?: string[]) =>
-    request<GenerationResult>('/api/database/generate', post(tables?.length ? { tables } : undefined), 'Your account is not allowed to generate snapshots.'),
+  /**
+   * Generates all tables, or only `tables` (schema.table) when given; other tables' files are kept. `options`
+   * overrides the configured schema-only and sanitization settings for this run only.
+   */
+  generate: (tables?: string[], options?: RunOptions) =>
+    request<GenerationResult>(
+      '/api/database/generate',
+      post({ ...(tables?.length ? { tables } : {}), ...options }),
+      'Your account is not allowed to generate snapshots.',
+    ),
   /** Tables that can be generated, read live from the database catalog (needs the Generator permission). */
   availableTables: () => request<AvailableTables>('/api/database/tables/available', undefined, 'Your account is not allowed to generate snapshots.'),
   /** One generated file as a blob; sample-data files need the DataReader permission. */

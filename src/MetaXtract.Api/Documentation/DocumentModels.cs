@@ -88,7 +88,8 @@ public sealed class DatabaseSummary
     public int SchemaCount { get; init; }
     public int TableCount { get; init; }
     public int ColumnCount { get; init; }
-    public long TotalRows { get; init; }
+    /// <summary>Null in a schema-only run (no row counts).</summary>
+    public long? TotalRows { get; init; }
     public int RelationshipCount { get; init; }
     public int IndexCount { get; init; }
     public int UniqueConstraintCount { get; init; }
@@ -103,8 +104,9 @@ public sealed class DatabaseSummary
     public int SensitiveColumnCount { get; init; }
     public List<string> TablesWithoutPrimaryKey { get; init; } = [];
     public List<string> TablesWithoutRelationships { get; init; } = [];
-    public List<string> EmptyTables { get; init; } = [];
-    public List<TableSize> LargestTables { get; init; } = [];
+    /// <summary>Null in a schema-only run (no row counts).</summary>
+    public List<string>? EmptyTables { get; init; } = [];
+    public List<TableSize>? LargestTables { get; init; } = [];
     public List<string> RootTables { get; init; } = [];
 }
 
@@ -128,7 +130,8 @@ public sealed class TableEntry
     public required string FullName { get; init; }
     public required string MermaidEntity { get; init; }
     public string? Description { get; init; }
-    public long RowCount { get; init; }
+    /// <summary>Null when not extracted (schema-only run; rowCountSource says so).</summary>
+    public long? RowCount { get; init; }
     public string? RowCountSource { get; init; }
     public int ColumnCount { get; init; }
     public List<string> PrimaryKey { get; init; } = [];
@@ -141,7 +144,7 @@ public sealed class TableEntry
     public int SensitiveColumnCount { get; init; }
     public string? TemporalType { get; init; }
     public required TableFiles Files { get; init; }
-    /// <summary>generated | retainedPrevious | failed</summary>
+    /// <summary>generated | retainedPrevious | failed | notExtracted (schema-only run)</summary>
     public required string DataFileStatus { get; init; }
 }
 
@@ -241,6 +244,8 @@ public sealed class AiGuidance
         "Values like [MASKED:<Category>:<hash>] are keyed-hash tokens of sensitive values: equal tokens mean equal source values, the originals are not recoverable.",
         "Values like [REDACTED:<Kind>] replace PII or secrets detected inside free text.",
         "Columns with action 'excluded' were never read from the database.",
+        "When generation.settings.sanitized is false (or a data file's sanitization.enabled is false), sample values are NOT masked: columns with action 'notMasked' hold real sensitive values, so never copy them into documentation.",
+        "When generation.settings.schemaOnly is true, no table data was read: tables have no data file (dataFileStatus 'notExtracted') and rowCount is null.",
         "[BINARY:n bytes] summarizes binary content.",
     ];
     public List<string> SuggestedOutputs { get; init; } =
@@ -295,7 +300,8 @@ public sealed class TableSection
     public string Type { get; init; } = "TABLE";
     public DateTime? CreateDate { get; init; }
     public DateTime? ModifyDate { get; init; }
-    public long RowCount { get; init; }
+    /// <summary>Null when not extracted (schema-only run; rowCountSource says so).</summary>
+    public long? RowCount { get; init; }
     public string? RowCountSource { get; init; }
     public string? TemporalType { get; init; }
     public bool IsPartitioned { get; init; }
@@ -458,7 +464,7 @@ public sealed class TableDataDocument
     public required List<Dictionary<string, object?>> Rows { get; init; }
 }
 
-public sealed record TableRef(string Schema, string Name, string FullName, long RowCount, string? RowCountSource);
+public sealed record TableRef(string Schema, string Name, string FullName, long? RowCount, string? RowCountSource);
 
 public sealed class SamplingSection
 {
@@ -481,6 +487,11 @@ public sealed record OrderEntry(string Column, string Direction);
 
 public sealed class SanitizationSection
 {
+    public const string UnsanitizedGuarantee =
+        "NOT SANITIZED: sample values are stored as read from the database, including sensitive columns (still flagged in 'columns' with action 'notMasked'). Credential columns and excluded columns are still never read.";
+
+    /// <summary>False for a run with sanitization switched off (Sanitization:Enabled or the per-run override).</summary>
+    public bool Enabled { get; init; } = true;
     public string Guarantee { get; init; } =
         "No unmasked sensitive values are stored: credential columns are never read, sensitive columns are replaced by keyed-hash tokens, and PII/secrets inside free text are redacted.";
     public string MaskFormat { get; init; } = Sanitization.ValueSanitizer.MaskFormat;
@@ -493,7 +504,7 @@ public sealed class SanitizationSection
 public sealed class ColumnSanitization
 {
     public required string Column { get; init; }
-    /// <summary>included | masked | excluded | summarized</summary>
+    /// <summary>included | masked | notMasked (sensitive, sanitization off) | excluded | summarized</summary>
     public required string Action { get; init; }
     public required string Category { get; init; }
     public required string Source { get; init; }

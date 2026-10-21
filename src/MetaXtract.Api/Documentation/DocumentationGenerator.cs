@@ -37,8 +37,15 @@ public sealed record GenerationResult(
     int DataFilesFailed,
     IReadOnlyList<GenerationError> Errors,
     IReadOnlyList<string> Warnings,
-    /// <summary>The tables this run wrote, or null when it covered all tables.</summary>
-    IReadOnlyList<string>? SelectedTables = null);
+    // The tables this run wrote, or null when it covered all tables.
+    IReadOnlyList<string>? SelectedTables = null,
+    // True when the run wrote structure files only (no table data read).
+    bool SchemaOnly = false,
+    // False when sample values were written unmasked.
+    bool Sanitized = true);
+
+/// <summary>Per-run overrides of Documentation:SchemaOnly and Sanitization:Enabled; null keeps the configured value.</summary>
+public sealed record GenerationRunOptions(bool? SchemaOnly = null, bool? Sanitize = null);
 
 /// <summary>Progress of a running generation: files planned for this run and files handled so far.</summary>
 public sealed record GenerationProgress(int FilesPlanned, int FilesDone, DateTime StartedAtUtc);
@@ -63,6 +70,7 @@ public sealed class DocumentationGenerator(
     IOptions<DatabaseOptions> databaseOptions,
     IOptions<SamplingOptions> samplingOptions,
     IOptions<DocumentationOptions> documentationOptions,
+    IOptions<SanitizationOptions> sanitizationOptions,
     ILogger<DocumentationGenerator> logger)
 {
     private static readonly GeneratorInfo Generator = new("MetaXtract",
@@ -83,15 +91,18 @@ public sealed class DocumentationGenerator(
     /// <summary>Generates files for all tables, or only for <paramref name="selectedTables"/> when given.</summary>
     /// <remarks>
     /// A selection writes only those tables' files and keeps the other documented tables from earlier runs;
-    /// unknown or ambiguous names are rejected before anything is written.
+    /// unknown or ambiguous names are rejected before anything is written. <paramref name="runOptions"/> overrides
+    /// the configured schema-only and sanitization settings for this run only.
     /// </remarks>
-    public async Task<GenerationResult> GenerateAsync(IReadOnlyCollection<string>? selectedTables, CancellationToken ct)
+    public async Task<GenerationResult> GenerateAsync(IReadOnlyCollection<string>? selectedTables, GenerationRunOptions? runOptions, CancellationToken ct)
     {
         if (!await _gate.WaitAsync(0, ct))
             throw new GenerationInProgressException();
         try
         {
-            return await RunAsync(selectedTables is { Count: > 0 } ? selectedTables : null, ct);
+            var schemaOnly = runOptions?.SchemaOnly ?? documentationOptions.Value.SchemaOnly;
+            var sanitize = runOptions?.Sanitize ?? sanitizationOptions.Value.Enabled;
+            return await RunAsync(selectedTables is { Count: > 0 } ? selectedTables : null, schemaOnly, sanitize, ct);
         }
         finally
         {
@@ -100,7 +111,10 @@ public sealed class DocumentationGenerator(
         }
     }
 
-    public Task<GenerationResult> GenerateAsync(CancellationToken ct) => GenerateAsync(null, ct);
+    public Task<GenerationResult> GenerateAsync(IReadOnlyCollection<string>? selectedTables, CancellationToken ct) =>
+        GenerateAsync(selectedTables, null, ct);
+
+    public Task<GenerationResult> GenerateAsync(CancellationToken ct) => GenerateAsync(null, null, ct);
 
     /// <summary>
     /// Tables that can be documented, read from the database catalog (read-only; nothing is written). Row counts
@@ -159,15 +173,27 @@ public sealed class DocumentationGenerator(
         }
     }
 
-    private async Task<GenerationResult> RunAsync(IReadOnlyCollection<string>? selection, CancellationToken ct)
+    private async Task<GenerationResult> RunAsync(IReadOnlyCollection<string>? selection, bool schemaOnly, bool sanitize, CancellationToken ct)
     {
         var started = DateTime.UtcNow;
         var stopwatch = Stopwatch.StartNew();
         var runId = $"{started:yyyyMMddTHHmmssZ}-{Guid.NewGuid().ToString("N")[..8]}";
         var provider = providerFactory.Create();
-        logger.LogInformation("Generation {RunId} started using {Provider}", runId, provider.ProviderType);
+        logger.LogInformation("Generation {RunId} started using {Provider} (schema only: {SchemaOnly}, sanitized: {Sanitized})",
+            runId, provider.ProviderType, schemaOnly, sanitize);
+        if (!schemaOnly && !sanitize)
+            logger.LogWarning("Generation {RunId} runs without sanitization: sample values are written unmasked", runId);
 
-        var snapshot = await ReadCatalogAsync(provider, countRows: true, $"run {runId}", ct);
+        // Schema-only: no COUNT(*), and the catalog row counts are left out of the output too.
+        var snapshot = await ReadCatalogAsync(provider, countRows: !schemaOnly, $"run {runId}", ct);
+        if (schemaOnly)
+        {
+            foreach (var t in snapshot.Tables)
+            {
+                t.RowCount = 0;
+                t.RowCountSource = TableInfo.OmittedRowCountSource;
+            }
+        }
 
         var previousIndex = await store.ReadIndexAsync(ct);
         var availableTables = snapshot.Tables.Where(t => IncludeSchema(t.Schema)).ToList();
@@ -188,7 +214,7 @@ public sealed class DocumentationGenerator(
         };
 
         // Descriptions and SQL expressions are free text from the database: scrub them like sample values.
-        Func<string, string> scrub = text => sanitizer.Scrub(text, out _);
+        Func<string, string> scrub = sanitize ? text => sanitizer.Scrub(text, out _) : text => text;
 
         var errors = new List<GenerationError>();
         var warnings = new List<string>(snapshot.Warnings);
@@ -196,8 +222,8 @@ public sealed class DocumentationGenerator(
         var sensitiveTotal = 0;
         int schemaWritten = 0, dataWritten = 0, dataFailed = 0;
 
-        // Two files per table plus database.json; a file counts as done once written or failed.
-        var filesPlanned = tables.Count * 2 + 1;
+        // Two files per table (one when schema-only) plus database.json; a file counts as done once written or failed.
+        var filesPlanned = tables.Count * (schemaOnly ? 1 : 2) + 1;
         var filesDone = 0;
         ReportProgress(new GenerationProgress(filesPlanned, 0, started));
 
@@ -230,22 +256,31 @@ public sealed class DocumentationGenerator(
             ReportProgress(new GenerationProgress(filesPlanned, ++filesDone, started));
 
             string dataStatus;
-            try
+            if (schemaOnly)
             {
-                var dataDoc = await BuildDataDocumentAsync(provider, Meta(DocumentTypes.TableData, related), table, sensitivity, warnings, ct);
-                await store.WriteAsync(dataFile, dataDoc, ct);
-                dataWritten++;
-                dataStatus = "generated";
+                // A data file from an earlier run would no longer match this table's schema file.
+                store.Delete(dataFile);
+                dataStatus = "notExtracted";
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            else
             {
-                dataFailed++;
-                var retained = store.Exists(dataFile);
-                dataStatus = retained ? "retainedPrevious" : "failed";
-                logger.LogError(ex, "Sampling {Table} failed; previous data file retained: {Retained}", table.FullName, retained);
-                errors.Add(new GenerationError(table.FullName, "data", ex.Message, retained));
+                try
+                {
+                    var dataDoc = await BuildDataDocumentAsync(provider, Meta(DocumentTypes.TableData, related), table, sensitivity, sanitize, warnings, ct);
+                    await store.WriteAsync(dataFile, dataDoc, ct);
+                    dataWritten++;
+                    dataStatus = "generated";
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    dataFailed++;
+                    var retained = store.Exists(dataFile);
+                    dataStatus = retained ? "retainedPrevious" : "failed";
+                    logger.LogError(ex, "Sampling {Table} failed; previous data file retained: {Retained}", table.FullName, retained);
+                    errors.Add(new GenerationError(table.FullName, "data", ex.Message, retained));
+                }
+                ReportProgress(new GenerationProgress(filesPlanned, ++filesDone, started));
             }
-            ReportProgress(new GenerationProgress(filesPlanned, ++filesDone, started));
 
             tableEntries.Add(new TableEntry
             {
@@ -254,7 +289,7 @@ public sealed class DocumentationGenerator(
                 FullName = table.FullName,
                 MermaidEntity = DocumentBuilder.MermaidEntity(table.Schema, table.Name),
                 Description = scrub.Scrub(table.Description),
-                RowCount = table.RowCount,
+                RowCount = table.ReportedRowCount,
                 RowCountSource = table.RowCountSource,
                 ColumnCount = table.Columns.Count,
                 PrimaryKey = table.PrimaryKey?.Columns ?? [],
@@ -292,7 +327,7 @@ public sealed class DocumentationGenerator(
         var completed = DateTime.UtcNow;
         var status = errors.Count == 0 ? "Succeeded" : "CompletedWithErrors";
         var databaseDoc = BuildDatabaseDocument(Meta(DocumentTypes.Database, new() { ["tableSchema"] = "{schema}.{table}.json", ["tableData"] = "{schema}.{table}.data.json" }),
-            snapshot, documentedTables, tableEntries, sensitiveTotal, scrub, new GenerationInfo
+            snapshot, documentedTables, tableEntries, sensitiveTotal, scrub, hasRowCounts: !schemaOnly, new GenerationInfo
             {
                 StartedAtUtc = started,
                 CompletedAtUtc = completed,
@@ -307,8 +342,12 @@ public sealed class DocumentationGenerator(
                     ["includeSchemas"] = databaseOptions.Value.IncludeSchemas,
                     ["excludeSchemas"] = databaseOptions.Value.ExcludeSchemas,
                     ["exactRowCounts"] = databaseOptions.Value.ExactRowCounts,
+                    // Structure only: no data files, statistics or row counts.
+                    ["schemaOnly"] = schemaOnly,
+                    // False: sample values (and free text) are written unmasked; sensitive columns are still flagged.
+                    ["sanitized"] = sanitize,
                     ["maskTokensStableAcrossRuns"] = sanitizer.StableTokens,
-                    ["freeTextScrubbing"] = sanitizer.ScrubEnabled,
+                    ["freeTextScrubbing"] = sanitize && sanitizer.ScrubEnabled,
                     // null = all tables; otherwise the tables this run wrote (others kept from earlier runs).
                     ["tableSelection"] = selectedNames,
                 },
@@ -334,7 +373,7 @@ public sealed class DocumentationGenerator(
             runId, status, tables.Count, errors.Count, stopwatch.ElapsedMilliseconds);
 
         return new GenerationResult(runId, status, started, completed, stopwatch.ElapsedMilliseconds, store.DirectoryPath,
-            tables.Count, schemaWritten, dataWritten, dataFailed, errors, warnings, selectedNames);
+            tables.Count, schemaWritten, dataWritten, dataFailed, errors, warnings, selectedNames, schemaOnly, sanitize);
     }
 
     private bool IncludeSchema(string schema)
@@ -348,8 +387,11 @@ public sealed class DocumentationGenerator(
     // ---------------- data file ----------------
 
     private async Task<TableDataDocument> BuildDataDocumentAsync(IDatabaseProvider provider, DocumentMeta meta, TableInfo table,
-        IReadOnlyDictionary<string, ColumnSensitivity> sensitivity, List<string> warnings, CancellationToken ct)
+        IReadOnlyDictionary<string, ColumnSensitivity> sensitivity, bool sanitize, List<string> warnings, CancellationToken ct)
     {
+        // Without sanitization, masked columns are written as read; excluded columns are still never read.
+        ColumnAction ValueAction(ColumnInfo c) => !sanitize && sensitivity[c.Name].Action == ColumnAction.Mask ? ColumnAction.Include : sensitivity[c.Name].Action;
+
         var included = table.Columns.Where(c => sensitivity[c.Name].Action != ColumnAction.Exclude).ToList();
         var (plan, planDescription) = SamplingPlanner.Create(table, sensitivity, _sampling);
         var sample = await provider.ReadSampleAsync(table, plan, included, ct);
@@ -365,7 +407,7 @@ public sealed class DocumentationGenerator(
             try
             {
                 aggregates = await provider.ReadProfileAsync(table,
-                    included.Select(c => new ColumnRequest(c, sensitivity[c.Name].Action == ColumnAction.Include)).ToList(), ct);
+                    included.Select(c => new ColumnRequest(c, ValueAction(c) == ColumnAction.Include)).ToList(), ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -387,7 +429,8 @@ public sealed class DocumentationGenerator(
             var row = new Dictionary<string, object?>(included.Count);
             for (var i = 0; i < included.Count; i++)
             {
-                var value = SanitizeValue(included[i], sensitivity[included[i].Name], raw[i], maxLen, ref truncated[i], ref redactions[i]);
+                var value = SanitizeValue(included[i], sensitivity[included[i].Name].Category, ValueAction(included[i]), sanitize, raw[i], maxLen,
+                    ref truncated[i], ref redactions[i]);
                 row[included[i].Name] = value;
                 columnValues[i].Add(value);
             }
@@ -401,7 +444,7 @@ public sealed class DocumentationGenerator(
             var action = s.Action switch
             {
                 ColumnAction.Exclude => "excluded",
-                ColumnAction.Mask => "masked",
+                ColumnAction.Mask => sanitize ? "masked" : "notMasked",
                 _ when c.Category == TypeCategory.Binary => "summarized",
                 _ => "included"
             };
@@ -421,8 +464,8 @@ public sealed class DocumentationGenerator(
         {
             Column = c.Name,
             TypeCategory = c.Category.ToString(),
-            FullTable = aggregates?.GetValueOrDefault(c.Name) is { } a ? ToFullProfile(a, table.RowCount, c, sensitivity[c.Name]) : null,
-            Sample = ToSampleProfile(c, sensitivity[c.Name], columnValues[i]),
+            FullTable = aggregates?.GetValueOrDefault(c.Name) is { } a ? ToFullProfile(a, table.RowCount, ValueAction(c)) : null,
+            Sample = ToSampleProfile(c, ValueAction(c), columnValues[i]),
         }).ToList();
 
         object? dateRange = null;
@@ -454,8 +497,10 @@ public sealed class DocumentationGenerator(
             },
             Sanitization = new SanitizationSection
             {
+                Enabled = sanitize,
+                Guarantee = sanitize ? new SanitizationSection().Guarantee : SanitizationSection.UnsanitizedGuarantee,
                 MaskTokensStableAcrossRuns = sanitizer.StableTokens,
-                FreeTextScrubbing = sanitizer.ScrubEnabled,
+                FreeTextScrubbing = sanitize && sanitizer.ScrubEnabled,
                 MaxStringLength = maxLen,
                 Columns = sanitizationColumns,
             },
@@ -469,12 +514,13 @@ public sealed class DocumentationGenerator(
         };
     }
 
-    private object? SanitizeValue(ColumnInfo column, ColumnSensitivity sensitivity, object? raw, int maxLen, ref int truncated, ref int redactions)
+    private object? SanitizeValue(ColumnInfo column, SensitivityCategory category, ColumnAction action, bool sanitize, object? raw, int maxLen,
+        ref int truncated, ref int redactions)
     {
         if (raw is null)
             return null;
-        if (sensitivity.Action == ColumnAction.Mask)
-            return sanitizer.Mask(sensitivity.Category, raw);
+        if (action == ColumnAction.Mask)
+            return sanitizer.Mask(category, raw);
         if (column.Category == TypeCategory.Binary)
             return $"[BINARY:{raw} bytes]";
 
@@ -483,8 +529,11 @@ public sealed class DocumentationGenerator(
             return value;
 
         // Scrub before truncating so a cut-off value cannot leave a partial email/number behind.
-        text = sanitizer.Scrub(text, out var n);
-        redactions += n;
+        if (sanitize)
+        {
+            text = sanitizer.Scrub(text, out var n);
+            redactions += n;
+        }
         if (text.Length > maxLen)
         {
             text = text[..maxLen] + "…[truncated]";
@@ -493,10 +542,10 @@ public sealed class DocumentationGenerator(
         return text;
     }
 
-    private static FullTableProfile ToFullProfile(ColumnAggregate a, long rowCount, ColumnInfo column, ColumnSensitivity s)
+    private static FullTableProfile ToFullProfile(ColumnAggregate a, long rowCount, ColumnAction action)
     {
         var nonNull = Math.Max(0, rowCount - a.NullCount);
-        var allowValues = s.Action == ColumnAction.Include;
+        var allowValues = action == ColumnAction.Include;
         return new FullTableProfile
         {
             NullCount = a.NullCount,
@@ -512,15 +561,15 @@ public sealed class DocumentationGenerator(
         };
     }
 
-    private SampleProfile ToSampleProfile(ColumnInfo column, ColumnSensitivity s, List<object?> values)
+    private SampleProfile ToSampleProfile(ColumnInfo column, ColumnAction action, List<object?> values)
     {
         var nonNull = values.Where(v => v is not null).ToList();
         var keys = nonNull.Select(v => JsonSerializer.Serialize(v, JsonDefaults.Options)).ToList();
         var distinct = keys.Distinct().Count();
-        var strings = column.Category == TypeCategory.String && s.Action == ColumnAction.Include ? nonNull.OfType<string>().ToList() : [];
+        var strings = column.Category == TypeCategory.String && action == ColumnAction.Include ? nonNull.OfType<string>().ToList() : [];
 
         List<ValueCount>? top = null;
-        if (s.Action == ColumnAction.Include
+        if (action == ColumnAction.Include
             && column.Category is TypeCategory.String or TypeCategory.Integer or TypeCategory.Boolean or TypeCategory.Decimal
             && distinct > 0 && distinct <= _sampling.TopValuesMaxDistinct && distinct < nonNull.Count)
         {
@@ -544,7 +593,7 @@ public sealed class DocumentationGenerator(
     // ---------------- database.json ----------------
 
     private static DatabaseDocument BuildDatabaseDocument(DocumentMeta meta, CatalogSnapshot snapshot, List<TableInfo> tables,
-        List<TableEntry> entries, int sensitiveTotal, Func<string, string> scrub, GenerationInfo generation)
+        List<TableEntry> entries, int sensitiveTotal, Func<string, string> scrub, bool hasRowCounts, GenerationInfo generation)
     {
         var included = tables.Select(t => t.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var byName = snapshot.Tables.ToDictionary(t => t.FullName, StringComparer.OrdinalIgnoreCase);
@@ -591,7 +640,7 @@ public sealed class DocumentationGenerator(
                 SchemaCount = tables.Select(t => t.Schema).Distinct().Count(),
                 TableCount = tables.Count,
                 ColumnCount = tables.Sum(t => t.Columns.Count),
-                TotalRows = tables.Sum(t => t.RowCount),
+                TotalRows = hasRowCounts ? tables.Sum(t => t.RowCount) : null,
                 RelationshipCount = foreignKeys.Count,
                 IndexCount = tables.Sum(t => t.Indexes.Count),
                 UniqueConstraintCount = tables.Sum(t => t.UniqueConstraints.Count),
@@ -606,8 +655,8 @@ public sealed class DocumentationGenerator(
                 SensitiveColumnCount = sensitiveTotal,
                 TablesWithoutPrimaryKey = tables.Where(t => t.PrimaryKey is null).Select(t => t.FullName).ToList(),
                 TablesWithoutRelationships = tables.Where(t => !related.Contains(t.FullName)).Select(t => t.FullName).ToList(),
-                EmptyTables = tables.Where(t => t.RowCount == 0).Select(t => t.FullName).ToList(),
-                LargestTables = tables.OrderByDescending(t => t.RowCount).Take(10).Select(t => new TableSize(t.FullName, t.RowCount)).ToList(),
+                EmptyTables = hasRowCounts ? tables.Where(t => t.RowCount == 0).Select(t => t.FullName).ToList() : null,
+                LargestTables = hasRowCounts ? tables.OrderByDescending(t => t.RowCount).Take(10).Select(t => new TableSize(t.FullName, t.RowCount)).ToList() : null,
                 RootTables = entries.Where(e => e.References.All(r => r == e.FullName) && e.ReferencedBy.Any(r => r != e.FullName))
                     .Select(e => e.FullName).ToList(),
             },
