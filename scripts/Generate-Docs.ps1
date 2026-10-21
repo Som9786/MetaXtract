@@ -358,7 +358,10 @@ function Test-Catalog {
             foreach ($banned in @($src.meta.generationRunId, 'aiGuidance', 'provenance', '.data.json')) { & $ok (-not $text.Contains($banned)) "${f}: contains excluded content '$banned'" }
         } else {
             & $ok (([regex]::Matches($text, '(?m)^```')).Count % 2 -eq 0) "${f}: unbalanced code fences"
-            foreach ($m in [regex]::Matches($text, '\]\(([^)#\s]+)(#[^)]*)?\)')) {
+            # Links inside code are not links: skip fenced blocks and `inline code` (SQL such as [decimal](12,2)).
+            $prose = [regex]::Replace($text, '(?ms)^```.*?^```', '')
+            $prose = [regex]::Replace($prose, '(`+)[^`]*?\1', '')
+            foreach ($m in [regex]::Matches($prose, '\]\(([^)#\s]+)(#[^)]*)?\)')) {
                 $target = $m.Groups[1].Value
                 if ($target -match '^[a-z]+:') { continue }
                 & $ok (Test-Path (Join-Path (Split-Path $path) $target)) "${f}: broken link $target"

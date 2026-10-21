@@ -168,7 +168,7 @@ privacy, completion) and the files in [instructions/](instructions/), which desc
 
 | File | Sets |
 |---|---|
-| `instructions/common.md` | How to use the instruction files, analysis steps, evidence labels, style, level of detail, diagrams |
+| `instructions/common.md` | Settings (audience, detail, sample rows, diagrams, business areas, language), how to use the instruction files, analysis steps, evidence labels, diagrams |
 | `instructions/database-overview.md`, `relationships.md`, `business-areas.md` | The three database-level Markdown documents |
 | `instructions/table.md` | `documentation/{name}.md`, one per table |
 | `instructions/json-files.md` | The JSON files the UI reads (`database.json`, `relationships.json`, `business-areas.json`, `tables/{name}.json`); the format must match the UI and the checks in Generate-Docs |

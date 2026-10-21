@@ -115,17 +115,18 @@ own permissions, not the restricted ones above.
 
 | File | Controls | Change freely? |
 |---|---|---|
-| `common.md` | Analysis steps, evidence labels, writing style, level of detail, diagrams (all documents) | Yes |
+| `common.md` | **Settings** (audience, detail, sample rows, diagrams, business areas, language), analysis steps, evidence labels, diagrams | Yes |
 | `database-overview.md` | The database overview document | Yes |
 | `relationships.md` | The relationships document | Yes |
 | `business-areas.md` | The business areas document | Yes |
 | `table.md` | The document for each table | Yes, but keep the column list |
 | `json-files.md` | The data the page shows (JSON) | Only the business text; the format is fixed |
 
-Each file and each section has an `<!-- EDIT: ... -->` comment that says how to adapt it. In a document
-instruction file, each heading becomes a heading of the document and the `<!-- AI: ... -->` comment below it says what
-to write there: rewrite the comment to change a section, add a heading with a comment to add one, or delete
-both to remove one. Then run Generate-Docs again. `instructions\README.md` explains the syntax with examples.
+Most changes are one line under **Settings** in `common.md` (for example `Detail: summary` or
+`Sample rows: none`). In a document instruction file, each heading becomes a heading of the document and the
+`<!-- AI: ... -->` comment below it says what to write there: edit the comment to change a section, add a heading
+with a comment to add one, or delete both to remove one. Then run Generate-Docs again. `instructions\README.md`
+explains the syntax with examples.
 
 Keep your edited instruction files when you copy a new build over this folder.
 
