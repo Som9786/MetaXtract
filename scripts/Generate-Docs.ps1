@@ -348,6 +348,8 @@ function Test-Catalog {
         $text = Get-Content $path -Raw -Encoding UTF8
         if ($null -eq $text) { $text = '' }  # empty file
         if ($src.database.server) { & $ok (-not $text.Contains($src.database.server)) "${f}: contains the server name" }
+        # The documentation must not name the export tool (prompt.md).
+        if ($src.meta.generator.name) { & $ok ($text.IndexOf($src.meta.generator.name, [StringComparison]::OrdinalIgnoreCase) -lt 0) "${f}: names the export tool '$($src.meta.generator.name)'" }
         foreach ($tok in $maskTokens) { & $ok (-not $text.Contains($tok)) "${f}: contains a masking token" }
         # The message names the column, never the value, so the check output does not repeat it.
         foreach ($v in $unmasked.Keys) { & $ok (-not $text.Contains($v)) "${f}: contains an unmasked sensitive value from $($unmasked[$v])" }
