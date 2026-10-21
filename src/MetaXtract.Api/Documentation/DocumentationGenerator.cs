@@ -179,9 +179,11 @@ public sealed class DocumentationGenerator(
         var stopwatch = Stopwatch.StartNew();
         var runId = $"{started:yyyyMMddTHHmmssZ}-{Guid.NewGuid().ToString("N")[..8]}";
         var provider = providerFactory.Create();
+        // A schema-only run still writes free text (descriptions, trigger and constraint code): always scrub it.
+        sanitize |= schemaOnly;
         logger.LogInformation("Generation {RunId} started using {Provider} (schema only: {SchemaOnly}, sanitized: {Sanitized})",
             runId, provider.ProviderType, schemaOnly, sanitize);
-        if (!schemaOnly && !sanitize)
+        if (!sanitize)
             logger.LogWarning("Generation {RunId} runs without sanitization: sample values are written unmasked", runId);
 
         // Schema-only: no COUNT(*), and the catalog row counts are left out of the output too.
@@ -241,12 +243,14 @@ public sealed class DocumentationGenerator(
             var sensitivity = table.Columns.ToDictionary(c => c.Name, c => classifier.Classify(table, c), StringComparer.OrdinalIgnoreCase);
             sensitiveTotal += sensitivity.Values.Count(s => s.IsSensitive);
 
+            var schemaOk = false;
             try
             {
                 var doc = DocumentBuilder.BuildTable(Meta(DocumentTypes.Table, related), snapshot, table, tablesByName,
-                    incoming[table.FullName].ToList(), sensitivity, scrub);
+                    incoming[table.FullName].ToList(), sensitivity, scrub, sanitize);
                 await store.WriteAsync(schemaFile, doc, ct);
                 schemaWritten++;
+                schemaOk = true;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -256,11 +260,20 @@ public sealed class DocumentationGenerator(
             ReportProgress(new GenerationProgress(filesPlanned, ++filesDone, started));
 
             string dataStatus;
-            if (schemaOnly)
+            bool? dataSanitized;
+            if (schemaOnly && schemaOk)
             {
-                // A data file from an earlier run would no longer match this table's schema file.
+                // A data file from an earlier run would no longer match this table's new schema file.
                 store.Delete(dataFile);
                 dataStatus = "notExtracted";
+                dataSanitized = null;
+            }
+            else if (schemaOnly)
+            {
+                // The previous schema file is kept, so its data file (if any) still belongs to it.
+                var retained = store.Exists(dataFile);
+                dataStatus = retained ? "retainedPrevious" : "notExtracted";
+                dataSanitized = retained ? PreviousSanitized(previousIndex, table.FullName, dataFile) : null;
             }
             else
             {
@@ -270,12 +283,14 @@ public sealed class DocumentationGenerator(
                     await store.WriteAsync(dataFile, dataDoc, ct);
                     dataWritten++;
                     dataStatus = "generated";
+                    dataSanitized = sanitize;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     dataFailed++;
                     var retained = store.Exists(dataFile);
                     dataStatus = retained ? "retainedPrevious" : "failed";
+                    dataSanitized = retained ? PreviousSanitized(previousIndex, table.FullName, dataFile) : null;
                     logger.LogError(ex, "Sampling {Table} failed; previous data file retained: {Retained}", table.FullName, retained);
                     errors.Add(new GenerationError(table.FullName, "data", ex.Message, retained));
                 }
@@ -303,6 +318,7 @@ public sealed class DocumentationGenerator(
                 TemporalType = table.TemporalType,
                 Files = new TableFiles(schemaFile, dataFile),
                 DataFileStatus = dataStatus,
+                Sanitized = dataSanitized,
             });
         }
 
@@ -316,6 +332,9 @@ public sealed class DocumentationGenerator(
             var kept = previousIndex.Tables
                 .Where(e => !written.Contains(e.FullName) && available.Contains(e.FullName) && store.Exists(e.Files.Schema))
                 .ToList();
+            // Entries from before the per-table flag existed: read it from the kept data file.
+            foreach (var e in kept.Where(e => e.Sanitized is null && store.Exists(e.Files.Data)))
+                e.Sanitized = DataFileSanitized(e.Files.Data);
             tableEntries.AddRange(kept);
             sensitiveTotal += kept.Sum(e => e.SensitiveColumnCount);
             var documented = tableEntries.Select(e => e.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -327,7 +346,8 @@ public sealed class DocumentationGenerator(
         var completed = DateTime.UtcNow;
         var status = errors.Count == 0 ? "Succeeded" : "CompletedWithErrors";
         var databaseDoc = BuildDatabaseDocument(Meta(DocumentTypes.Database, new() { ["tableSchema"] = "{schema}.{table}.json", ["tableData"] = "{schema}.{table}.data.json" }),
-            snapshot, documentedTables, tableEntries, sensitiveTotal, scrub, hasRowCounts: !schemaOnly, new GenerationInfo
+            // Summary row figures only when every listed table has a row count: kept tables may come from a schema-only run.
+            snapshot, documentedTables, tableEntries, sensitiveTotal, scrub, hasRowCounts: tableEntries.All(e => e.RowCount is not null), new GenerationInfo
             {
                 StartedAtUtc = started,
                 CompletedAtUtc = completed,
@@ -374,6 +394,34 @@ public sealed class DocumentationGenerator(
 
         return new GenerationResult(runId, status, started, completed, stopwatch.ElapsedMilliseconds, store.DirectoryPath,
             tables.Count, schemaWritten, dataWritten, dataFailed, errors, warnings, selectedNames, schemaOnly, sanitize);
+    }
+
+    /// <summary>Whether a data file kept from an earlier run is sanitized: from the previous index, else from the file itself.</summary>
+    private bool? PreviousSanitized(DatabaseIndex? previousIndex, string fullName, string dataFile) =>
+        previousIndex?.Tables.FirstOrDefault(e => string.Equals(e.FullName, fullName, StringComparison.OrdinalIgnoreCase))?.Sanitized
+        ?? DataFileSanitized(dataFile);
+
+    /// <summary>
+    /// sanitization.enabled of a data file; files written before the switch existed have no such property and are
+    /// sanitized. Null when the file is missing or unreadable.
+    /// </summary>
+    private bool? DataFileSanitized(string dataFile)
+    {
+        var path = store.GetExistingPath(dataFile);
+        if (path is null)
+            return null;
+        try
+        {
+            using var stream = File.OpenRead(path);
+            using var doc = JsonDocument.Parse(stream);
+            return !doc.RootElement.TryGetProperty("sanitization", out var s) || !s.TryGetProperty("enabled", out var enabled)
+                || enabled.ValueKind != JsonValueKind.False;
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(ex, "Could not read {File} to tell whether it is sanitized", dataFile);
+            return null;
+        }
     }
 
     private bool IncludeSchema(string schema)

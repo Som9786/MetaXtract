@@ -1250,7 +1250,7 @@ function RunOptionsPanel({
           <strong>Mask sensitive values</strong>
           <span className="muted-text">
             {options.schemaOnly
-              ? 'Not needed: no table data is read.'
+              ? 'Always on for structure only: no table data is read, and descriptions and code text are scrubbed.'
               : 'Sensitive columns are masked and personal data in free text is removed. Credential columns are never read.'}
           </span>
         </span>
@@ -2211,7 +2211,10 @@ function ConfigurationDialog({ config, online, onClose }: { config: BackendConfi
               label="Sanitization (default for Generate)"
               value={config.sanitization.enabled ? 'On' : <span className="warn-text">Off (sample values saved unmasked)</span>}
             />
-            <Detail label="Free-text scrubbing" value={yesNo(config.sanitization.scrubFreeText)} />
+            <Detail
+              label="Free-text scrubbing"
+              value={config.sanitization.enabled ? yesNo(config.sanitization.scrubFreeText) : 'Off (sanitization is off; still on for structure-only runs)'}
+            />
             <Detail
               label="Masking key"
               value={config.sanitization.maskingKeyConfigured ? 'Configured' : <span className="warn-text">Not set (tokens change per run)</span>}

@@ -119,7 +119,8 @@ public sealed class SanitizationOptions
     /// <summary>
     /// Mask sensitive columns and scrub free text. When false, sensitive columns are still classified and flagged
     /// but their values are written as read; credential columns and <see cref="ExcludeColumns"/> are still never
-    /// read. The default for a run; the page can override it for one run.
+    /// read. Ignored by schema-only runs, which always scrub the free text they write. The default for a run; the
+    /// page can override it for one run.
     /// </summary>
     public bool Enabled { get; set; } = true;
 

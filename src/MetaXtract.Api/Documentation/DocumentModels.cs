@@ -146,6 +146,11 @@ public sealed class TableEntry
     public required TableFiles Files { get; init; }
     /// <summary>generated | retainedPrevious | failed | notExtracted (schema-only run)</summary>
     public required string DataFileStatus { get; init; }
+    /// <summary>
+    /// Whether this table's data file is sanitized: false = unmasked sample values; null = no data file. Set per
+    /// table because a run of selected tables keeps other tables' files from earlier runs with other settings.
+    /// </summary>
+    public bool? Sanitized { get; set; }
 }
 
 public sealed record TableFiles(string Schema, string Data);
@@ -244,8 +249,8 @@ public sealed class AiGuidance
         "Values like [MASKED:<Category>:<hash>] are keyed-hash tokens of sensitive values: equal tokens mean equal source values, the originals are not recoverable.",
         "Values like [REDACTED:<Kind>] replace PII or secrets detected inside free text.",
         "Columns with action 'excluded' were never read from the database.",
-        "When generation.settings.sanitized is false (or a data file's sanitization.enabled is false), sample values are NOT masked: columns with action 'notMasked' hold real sensitive values, so never copy them into documentation.",
-        "When generation.settings.schemaOnly is true, no table data was read: tables have no data file (dataFileStatus 'notExtracted') and rowCount is null.",
+        "Check sanitization per table, not per run: a run of selected tables keeps other tables' files from earlier runs. A table whose 'sanitized' is false in database.json (its data file has sanitization.enabled false) holds real values in columns marked 'notMasked'; never copy them into documentation.",
+        "A table with dataFileStatus 'notExtracted' has no data file (schema-only run) and a null rowCount; document it from its structure only.",
         "[BINARY:n bytes] summarizes binary content.",
     ];
     public List<string> SuggestedOutputs { get; init; } =
@@ -354,7 +359,7 @@ public sealed class SensitivityEntry
 {
     public string Provenance { get; init; } = "derived";
     public required string Category { get; init; }
-    /// <summary>include | mask | exclude</summary>
+    /// <summary>include | mask | notMasked (sensitive, sanitization off) | exclude</summary>
     public required string SampleHandling { get; init; }
     public required string Source { get; init; }
     public string? Reason { get; init; }

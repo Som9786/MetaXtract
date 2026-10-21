@@ -278,7 +278,7 @@ looked up in `database.json`, never built from the URL.
 | `Sampling` | `MaxRowsPerTable` | `100` | |
 | | `MaxStringLength` | `500` | Longer values are truncated |
 | | `FullProfileMaxRows` | `1000000` | Above this, statistics come from the sample only |
-| `Sanitization` | `Enabled` | `true` | `false` writes sample values unmasked and skips free-text scrubbing. Sensitive columns are still flagged (action `notMasked`); credential columns and `ExcludeColumns` are still never read. The page can override it for one run. |
+| `Sanitization` | `Enabled` | `true` | `false` writes sample values unmasked and skips free-text scrubbing. Sensitive columns are still flagged (action `notMasked`); credential columns and `ExcludeColumns` are still never read. Schema-only runs always sanitize (descriptions and code text are still written). Each table's `sanitized` flag in `database.json` says how its data file was written. The page can override it for one run. |
 | | `MaskingKey` | random per process | **Secret.** HMAC key for mask tokens. Set it so tokens stay the same between runs. |
 | | `ExcludeColumns` / `MaskColumns` / `AllowColumns` | `[]` | Patterns such as `dbo.Users.Notes`, `*.Comment*`, or a bare column name |
 | | `ScrubFreeText` | `true` | Redacts emails, phone numbers, cards, national IDs, IPs, tokens and `password=` values found inside text |

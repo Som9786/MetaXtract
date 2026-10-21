@@ -324,11 +324,22 @@ function Test-Catalog {
 
     # Privacy and excluded content, links, code fences, column coverage in the Markdown
     $maskTokens = @()
+    # Real values of sensitive columns in unsanitized data files (action notMasked): value -> "table.column".
+    # Values shorter than 4 characters are skipped; they would match ordinary text.
+    $unmasked = @{}
     foreach ($id in $ids) {
         $data = Join-Path $extracted $srcTables[$id].meta.relatedFiles.data
         if (Test-Path $data) {
-            foreach ($row in (& $read $data).rows) {
-                foreach ($p in $row.PSObject.Properties) { if ($p.Value -is [string] -and $p.Value -match '\[MASKED:[^:]+:([0-9a-f]+)\]') { $maskTokens += $Matches[1] } }
+            $dataDoc = & $read $data
+            $notMasked = @($dataDoc.sanitization.columns | Where-Object { $_.action -eq 'notMasked' } | ForEach-Object { $_.column })
+            foreach ($row in $dataDoc.rows) {
+                foreach ($p in $row.PSObject.Properties) {
+                    if ($p.Value -is [string] -and $p.Value -match '\[MASKED:[^:]+:([0-9a-f]+)\]') { $maskTokens += $Matches[1] }
+                    if ($notMasked -contains $p.Name -and $null -ne $p.Value) {
+                        $v = "$($p.Value)".Trim()
+                        if ($v.Length -ge 4 -and -not $unmasked.ContainsKey($v)) { $unmasked[$v] = "$id.$($p.Name)" }
+                    }
+                }
             }
         }
     }
@@ -338,6 +349,8 @@ function Test-Catalog {
         if ($null -eq $text) { $text = '' }  # empty file
         if ($src.database.server) { & $ok (-not $text.Contains($src.database.server)) "${f}: contains the server name" }
         foreach ($tok in $maskTokens) { & $ok (-not $text.Contains($tok)) "${f}: contains a masking token" }
+        # The message names the column, never the value, so the check output does not repeat it.
+        foreach ($v in $unmasked.Keys) { & $ok (-not $text.Contains($v)) "${f}: contains an unmasked sensitive value from $($unmasked[$v])" }
         if ($f -like '*.json') {
             foreach ($m in [regex]::Matches($text, '"evidence":\s*"([^"]*)"')) { & $ok (@('confirmed', 'inferred') -contains $m.Groups[1].Value) "${f}: evidence value $($m.Groups[1].Value)" }
             foreach ($banned in @($src.meta.generationRunId, 'aiGuidance', 'provenance', '.data.json')) { & $ok (-not $text.Contains($banned)) "${f}: contains excluded content '$banned'" }

@@ -60,7 +60,8 @@ public static partial class DocumentBuilder
         IReadOnlyDictionary<string, TableInfo> tablesByName,
         IReadOnlyList<ForeignKeyInfo> incoming,
         IReadOnlyDictionary<string, ColumnSensitivity> sensitivity,
-        Func<string, string>? scrub = null)
+        Func<string, string>? scrub = null,
+        bool sanitized = true)
     {
         var descSource = DescriptionSource(snapshot.Database.Provider);
         var pkCols = new HashSet<string>(table.PrimaryKey?.Columns ?? [], StringComparer.OrdinalIgnoreCase);
@@ -112,7 +113,7 @@ public static partial class DocumentBuilder
                 DescriptionSource = c.Description is null ? null : descSource,
                 ExtendedProperties = scrub.Scrub(c.ExtendedProperties),
                 DataClassification = c.DataClassification,
-                Sensitivity = ToEntry(s),
+                Sensitivity = ToEntry(s, sanitized),
                 MermaidType = NonWordRegex().Replace(c.BaseType, "_"),
                 MermaidKeys = keys,
             };
@@ -242,10 +243,11 @@ public static partial class DocumentBuilder
         Derived = DeriveRelationship(fk, child),
     };
 
-    public static SensitivityEntry ToEntry(ColumnSensitivity s) => new()
+    /// <summary>The column's classification; <paramref name="sanitized"/> false turns "mask" into "notMasked", as in the data file.</summary>
+    public static SensitivityEntry ToEntry(ColumnSensitivity s, bool sanitized = true) => new()
     {
         Category = s.Category.ToString(),
-        SampleHandling = s.Action.ToString().ToLowerInvariant(),
+        SampleHandling = !sanitized && s.Action == ColumnAction.Mask ? "notMasked" : s.Action.ToString().ToLowerInvariant(),
         Source = s.Source,
         Reason = s.Reason,
     };

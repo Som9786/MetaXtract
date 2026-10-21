@@ -79,6 +79,64 @@ public sealed class GenerationModeTests : IDisposable
         Assert.DoesNotContain(_provider.SampledColumns, c => c == "Password");
 
         Assert.False(ReadJson("database.json").GetProperty("generation").GetProperty("settings").GetProperty("sanitized").GetBoolean());
+
+        // The structure file says the same as the data file, and the table index carries the flag per table.
+        var schemaColumn = ReadJson("dbo.Customers.json").GetProperty("columns").EnumerateArray().Single(c => c.GetProperty("name").GetString() == "Email");
+        Assert.Equal("notMasked", schemaColumn.GetProperty("sensitivity").GetProperty("sampleHandling").GetString());
+        Assert.False(ReadJson("database.json").GetProperty("tables")[0].GetProperty("sanitized").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Tables_kept_by_a_partial_run_keep_their_own_sanitized_flag()
+    {
+        await Generator(sanitize: false).GenerateAsync(CancellationToken.None);
+        await Generator().GenerateAsync(["dbo.Orders"], CancellationToken.None);
+
+        var database = ReadJson("database.json");
+        Assert.True(database.GetProperty("generation").GetProperty("settings").GetProperty("sanitized").GetBoolean());
+        var tables = database.GetProperty("tables").EnumerateArray().ToDictionary(t => t.GetProperty("fullName").GetString()!);
+        Assert.False(tables["dbo.Customers"].GetProperty("sanitized").GetBoolean());
+        Assert.True(tables["dbo.Orders"].GetProperty("sanitized").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Summary_row_figures_are_null_when_a_listed_table_has_no_row_count()
+    {
+        await Generator().GenerateAsync(CancellationToken.None);
+        await Generator(schemaOnly: true).GenerateAsync(["dbo.Orders"], CancellationToken.None);
+        Assert.Equal(JsonValueKind.Null, ReadJson("database.json").GetProperty("summary").GetProperty("totalRows").ValueKind);
+
+        // And the other way round: a full partial run while another table is still from a schema-only run.
+        await Generator().GenerateAsync(["dbo.Customers"], CancellationToken.None);
+        Assert.Equal(JsonValueKind.Null, ReadJson("database.json").GetProperty("summary").GetProperty("totalRows").ValueKind);
+
+        await Generator().GenerateAsync(CancellationToken.None);
+        Assert.Equal(2, ReadJson("database.json").GetProperty("summary").GetProperty("totalRows").GetInt64());
+    }
+
+    [Fact]
+    public async Task Schema_only_run_keeps_the_data_file_when_the_schema_file_cannot_be_written()
+    {
+        await Generator().GenerateAsync(CancellationToken.None);
+        // A folder in place of the schema file makes writing it fail.
+        File.Delete(Path.Combine(Output, "dbo.Customers.json"));
+        Directory.CreateDirectory(Path.Combine(Output, "dbo.Customers.json"));
+
+        var result = await Generator(schemaOnly: true).GenerateAsync(CancellationToken.None);
+
+        Assert.Contains(result.Errors, e => e.Table == "dbo.Customers" && e.Stage == "schema");
+        Assert.True(File.Exists(Path.Combine(Output, "dbo.Customers.data.json")));
+        Assert.False(File.Exists(Path.Combine(Output, "dbo.Orders.data.json")));
+    }
+
+    [Fact]
+    public async Task Schema_only_run_always_scrubs_free_text()
+    {
+        var result = await Generator(schemaOnly: true, sanitize: false).GenerateAsync(CancellationToken.None);
+
+        Assert.True(result.Sanitized);
+        Assert.DoesNotContain(Email, ReadJson("dbo.Customers.json").GetProperty("table").GetProperty("description").GetString());
+        Assert.Equal(JsonValueKind.Null, ReadJson("database.json").GetProperty("tables")[0].GetProperty("sanitized").ValueKind);
     }
 
     [Fact]
@@ -92,7 +150,7 @@ public sealed class GenerationModeTests : IDisposable
         var result = await Generator(schemaOnly: true).GenerateAsync(CancellationToken.None);
 
         Assert.True(result.SchemaOnly);
-        Assert.Equal(1, result.SchemaFilesWritten);
+        Assert.Equal(2, result.SchemaFilesWritten);
         Assert.Equal(0, result.DataFilesWritten);
         Assert.Equal(0, _provider.SampleCalls);
         Assert.Equal(0, _provider.ProfileCalls);
@@ -120,7 +178,7 @@ public sealed class GenerationModeTests : IDisposable
 
         Assert.False(result.SchemaOnly);
         Assert.False(result.Sanitized);
-        Assert.Equal(1, result.DataFilesWritten);
+        Assert.Equal(2, result.DataFilesWritten);
         Assert.Equal(Email, ReadJson("dbo.Customers.data.json").GetProperty("rows")[0].GetProperty("Email").GetString());
     }
 
@@ -153,7 +211,10 @@ public sealed class GenerationModeTests : IDisposable
         public Task<CatalogSnapshot> ReadCatalogAsync(bool countRows, CancellationToken cancellationToken)
         {
             CountRowsRequested |= countRows;
-            var table = new TableInfo { ObjectId = "1", Schema = "dbo", Name = "Customers", RowCount = 1, RowCountSource = "catalog:test" };
+            // The description is free text written even by a schema-only run.
+            var table = new TableInfo { ObjectId = "1", Schema = "dbo", Name = "Customers", RowCount = 1, RowCountSource = "catalog:test", Description = Notes };
+            var orders = new TableInfo { ObjectId = "2", Schema = "dbo", Name = "Orders", RowCount = 1, RowCountSource = "catalog:test" };
+            orders.Columns.Add(new ColumnInfo { Ordinal = 1, Name = "Id", DataType = "int", BaseType = "int", FullDataType = "int", Category = TypeCategory.Integer });
             table.Columns.AddRange([
                 new ColumnInfo { Ordinal = 1, Name = "Id", DataType = "int", BaseType = "int", FullDataType = "int", Category = TypeCategory.Integer },
                 StringColumn(2, "Email"),
@@ -164,7 +225,7 @@ public sealed class GenerationModeTests : IDisposable
             {
                 Database = new DatabaseInfo { Name = "TestDb", Provider = "SqlServer" },
                 Schemas = [new SchemaInfo { Name = "dbo" }],
-                Tables = [table],
+                Tables = [table, orders],
             });
         }
 
