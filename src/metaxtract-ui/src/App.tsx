@@ -7,6 +7,7 @@ import {
   type AiDocsStatus,
   type BackendConfiguration,
   type BackendStatus,
+  type DeleteResult,
   type GeneratedFile,
   type GenerationResult,
   type RunOptions,
@@ -400,6 +401,7 @@ type Dialog =
   | { kind: 'preview'; file: GeneratedFile; source: FileSource }
   | { kind: 'prompt' }
   | { kind: 'confirmAll' }
+  | { kind: 'deleteAll'; source: FileSource }
   | null;
 
 function Workspace({
@@ -725,8 +727,8 @@ function Workspace({
                 loadingTables={loadingTables}
                 onReloadTables={() => void loadTables()}
                 runOptions={runOptions}
-                configuredRun={config ? configuredRun : null}
-                onRunOptions={(o) => setRunOverride(o.schemaOnly === configuredRun.schemaOnly && o.sanitize === configuredRun.sanitize ? null : o)}
+                runOptionsChanged={runOverride !== null}
+                onChangeOptions={() => setDialog({ kind: 'configuration' })}
                 onHelp={() => setDialog({ kind: 'guide' })}
                 onCopy={(p) => void copyPath(p)}
               />
@@ -759,6 +761,8 @@ function Workspace({
                 onDownload={(file) => void downloadFile(file)}
                 onDownloadAll={() => void downloadAll('snapshot')}
                 isDownloading={(file) => downloads.has(downloadKey('snapshot', file))}
+                onDeleteAll={mayGenerate ? () => setDialog({ kind: 'deleteAll', source: 'snapshot' }) : undefined}
+                deleteAllBlocked={busy ? 'A snapshot is being generated. Delete when it has finished.' : null}
               />
               <FilesCard
                 id="ai-files"
@@ -774,6 +778,8 @@ function Workspace({
                 onDownload={(file) => void downloadFile(file, 'ai')}
                 onDownloadAll={() => void downloadAll('ai')}
                 isDownloading={(file) => downloads.has(downloadKey('ai', file))}
+                onDeleteAll={mayGenerate ? () => setDialog({ kind: 'deleteAll', source: 'ai' }) : undefined}
+                deleteAllBlocked={aiGenerating ? 'Generate-Docs is running. Delete when it has finished.' : null}
               />
             </div>
           </div>
@@ -781,7 +787,17 @@ function Workspace({
       </div>
 
       {dialog?.kind === 'guide' && <GuideDialog dbFolder={dbFolder} onClose={() => setDialog(null)} />}
-      {dialog?.kind === 'configuration' && <ConfigurationDialog config={config} online={online} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'configuration' && (
+        <ConfigurationDialog
+          config={config}
+          online={online}
+          onClose={() => setDialog(null)}
+          runOptions={mayGenerate ? runOptions : null}
+          configuredRun={configuredRun}
+          onRunOptions={(o) => setRunOverride(o.schemaOnly === configuredRun.schemaOnly && o.sanitize === configuredRun.sanitize ? null : o)}
+          runOptionsDisabled={busy}
+        />
+      )}
       {dialog?.kind === 'prompt' && <PromptDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === 'confirmAll' && (
         <ConfirmAllDialog
@@ -793,6 +809,30 @@ function Workspace({
           onConfirm={() => {
             setDialog(null);
             void generate();
+          }}
+        />
+      )}
+      {dialog?.kind === 'deleteAll' && (
+        <DeleteAllDialog
+          source={dialog.source}
+          fileCount={dialog.source === 'ai' ? aiFiles.length : files.length}
+          directory={dialog.source === 'ai' ? aiDocs?.catalog.directory : (config?.outputDirectory ?? status?.outputDirectory)}
+          dbFolder={dbFolder}
+          onCancel={() => setDialog(null)}
+          onCopy={(p) => void copyPath(p)}
+          onDeleted={(r) => {
+            setDialog(null);
+            if (dialog.source === 'snapshot') {
+              setResult(null);
+              if (available) void loadTables(); // the "documented" marks are gone
+            }
+            void refresh();
+            void refreshAiDocs(false);
+            showToast(
+              r.failed.length
+                ? `Deleted ${r.deleted} files; ${r.failed.length} could not be deleted (in use?): ${r.failed.slice(0, 3).join(', ')}${r.failed.length > 3 ? '…' : ''}`
+                : `Deleted ${r.deleted} file${r.deleted === 1 ? '' : 's'}.`,
+            );
           }}
         />
       )}
@@ -1127,9 +1167,10 @@ function GenerateCard(props: {
   loadingTables: boolean;
   onReloadTables: () => void;
   runOptions: RunOptions;
-  /** The configured defaults; null until the configuration has loaded. */
-  configuredRun: RunOptions | null;
-  onRunOptions: (options: RunOptions) => void;
+  /** True when the options differ from appsettings.json for the next run. */
+  runOptionsChanged: boolean;
+  /** Opens the Configuration popup, where the snapshot options are changed. */
+  onChangeOptions: () => void;
 }) {
   const { online, mayGenerate, busy, canGenerate, hasFiles, error, tableMode, selectedTables, runOptions } = props;
   const selectionCount = tableMode === 'selected' ? selectedTables.length : 0;
@@ -1190,7 +1231,15 @@ function GenerateCard(props: {
           />
         )}
         {mayGenerate && online === true && (
-          <RunOptionsPanel options={runOptions} configured={props.configuredRun} onChange={props.onRunOptions} disabled={busy} />
+          <div className={`run-mode${!runOptions.schemaOnly && !runOptions.sanitize ? ' is-warn' : ''}`}>
+            <span>
+              <strong>Next run:</strong> {runModeLabel(runOptions)}
+              {props.runOptionsChanged && <span className="muted-text"> (changed for this run)</span>}
+            </span>
+            <button type="button" className="text-action" onClick={props.onChangeOptions} disabled={busy}>
+              Change <Icon name="settings" />
+            </button>
+          </div>
         )}
         <FormError error={error} />
         <PathBox label="Output folder" path={props.outputDirectory} onCopy={props.onCopy} />
@@ -1213,8 +1262,14 @@ function GenerateCard(props: {
   );
 }
 
+/** One-line description of the snapshot options, shown on the Generate card. */
+function runModeLabel(o: RunOptions): string {
+  if (o.schemaOnly) return 'structure only (no sample rows, statistics or row counts)';
+  return o.sanitize ? 'structure and sample rows, sensitive values masked' : 'structure and sample rows, NOT sanitized (values unmasked)';
+}
+
 /**
- * Schema-only and sanitization switches for the next run. They start from the configuration
+ * Schema-only and sanitization switches for the next run (in the Configuration popup). They start from the configuration
  * (Documentation:SchemaOnly, Sanitization:Enabled); a change applies to the next run only.
  */
 function RunOptionsPanel({
@@ -1922,6 +1977,8 @@ function FilesCard({
   onDownloadAll,
   isDownloading,
   downloadAllLocked,
+  onDeleteAll,
+  deleteAllBlocked,
 }: {
   id: string;
   title: string;
@@ -1937,6 +1994,10 @@ function FilesCard({
   isDownloading: (file?: GeneratedFile) => boolean;
   /** Download all is refused for this account (it lacks the data permission). */
   downloadAllLocked?: boolean;
+  /** Opens the delete-all confirmation; omitted when the account may not delete (no Generate permission). */
+  onDeleteAll?: () => void;
+  /** Why deleting is not possible right now (a run in progress); null when it is. */
+  deleteAllBlocked?: string | null;
 }) {
   const downloadingAll = isDownloading();
   const [search, setSearch] = useState('');
@@ -1982,20 +2043,103 @@ function FilesCard({
             <span>
               Showing {filtered.length} of {files.length} files
             </span>
-            <button
-              type="button"
-              onClick={onDownloadAll}
-              disabled={downloadingAll || downloadAllLocked}
-              aria-busy={downloadingAll}
-              title={downloadAllLocked ? 'Your account cannot view sample data, which these files can contain' : undefined}
-            >
-              {downloadAllLocked && <Icon name="lock" />}
-              {downloadingAll ? 'Downloading…' : 'Download all'} <Icon name="down" />
-            </button>
+            <div className="mini-foot-actions">
+              {onDeleteAll && (
+                <button type="button" className="danger" onClick={onDeleteAll} disabled={!!deleteAllBlocked} title={deleteAllBlocked ?? undefined}>
+                  <Icon name="trash" /> Delete all
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onDownloadAll}
+                disabled={downloadingAll || downloadAllLocked}
+                aria-busy={downloadingAll}
+                title={downloadAllLocked ? 'Your account cannot view sample data, which these files can contain' : undefined}
+              >
+                {downloadAllLocked && <Icon name="lock" />}
+                {downloadingAll ? 'Downloading…' : 'Download all'} <Icon name="down" />
+              </button>
+            </div>
           </div>
         </div>
       )}
     </section>
+  );
+}
+
+/**
+ * Confirms deleting every file of one folder (snapshot or AI catalog): the database folder name must be typed.
+ * The backend checks the same name and refuses while a run writes to that folder.
+ */
+function DeleteAllDialog({
+  source,
+  fileCount,
+  directory,
+  dbFolder,
+  onCancel,
+  onDeleted,
+  onCopy,
+}: {
+  source: FileSource;
+  fileCount: number;
+  directory: string | null | undefined;
+  dbFolder: string;
+  onCancel: () => void;
+  onDeleted: (result: DeleteResult) => void;
+  onCopy: (path: string) => void;
+}) {
+  const [typed, setTyped] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const what = source === 'ai' ? 'AI catalog files' : 'snapshot files';
+  const matches = typed.trim().toLowerCase() === dbFolder.toLowerCase();
+
+  const remove = async () => {
+    setDeleting(true);
+    setError(null);
+    try {
+      onDeleted(await (source === 'ai' ? api.deleteAiFiles(typed.trim()) : api.deleteFiles(typed.trim())));
+    } catch (e) {
+      setError(errorText(e));
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <Modal title={`Delete all ${what}?`} subtitle="This cannot be undone. The database itself is not changed." onClose={onCancel}>
+      <p className="muted-text">
+        All {formatNumber(fileCount)} {what} are deleted
+        {source === 'ai'
+          ? '. The snapshot files stay; run Generate-Docs to write the documentation again.'
+          : '. The AI catalog files stay; generate a snapshot to read the database again.'}
+      </p>
+      {directory && <PathBox label="Folder" path={directory} onCopy={onCopy} />}
+      <div className="field">
+        <label htmlFor="delete-confirm">
+          Type <code>{dbFolder}</code> to confirm
+        </label>
+        <div className="input-wrap">
+          <input
+            id="delete-confirm"
+            autoComplete="off"
+            spellCheck={false}
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && matches && !deleting && void remove()}
+          />
+        </div>
+      </div>
+      <FormError error={error} />
+      <div className="modal-foot">
+        <button type="button" className="btn secondary" onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="button" className="btn danger" onClick={() => void remove()} disabled={!matches || deleting}>
+          <Icon name="trash" />
+          {deleting ? 'Deleting…' : `Delete ${formatNumber(fileCount)} files`}
+        </button>
+      </div>
+    </Modal>
   );
 }
 
@@ -2161,13 +2305,31 @@ function GuideDialog({ dbFolder, onClose }: { dbFolder: string; onClose: () => v
   );
 }
 
-function ConfigurationDialog({ config, online, onClose }: { config: BackendConfiguration | null; online: boolean | null; onClose: () => void }) {
+function ConfigurationDialog({
+  config,
+  online,
+  onClose,
+  runOptions,
+  configuredRun,
+  onRunOptions,
+  runOptionsDisabled,
+}: {
+  config: BackendConfiguration | null;
+  online: boolean | null;
+  onClose: () => void;
+  /** The snapshot options for the next run; null when the account may not generate (the section is hidden). */
+  runOptions: RunOptions | null;
+  configuredRun: RunOptions;
+  onRunOptions: (options: RunOptions) => void;
+  /** A snapshot is running: the options cannot be changed. */
+  runOptionsDisabled: boolean;
+}) {
   const c = config?.connection;
   const list = (items: string[]) => (items.length ? items.join(', ') : 'All');
   return (
     <Modal
       title="Configuration"
-      subtitle="The settings MetaXtract is running with. Passwords and keys are never shown."
+      subtitle="Snapshot options for the next run, and the settings MetaXtract is running with. Passwords and keys are never shown."
       onClose={onClose}
       wide
     >
@@ -2180,6 +2342,9 @@ function ConfigurationDialog({ config, online, onClose }: { config: BackendConfi
               <Icon name="alert" />
               <span>Connection string could not be read: {c.error}</span>
             </div>
+          )}
+          {runOptions && (
+            <RunOptionsPanel options={runOptions} configured={configuredRun} onChange={onRunOptions} disabled={runOptionsDisabled} />
           )}
           <ConfigSection title="Connection">
             <Detail label="Provider" value={providerLabel(c?.provider)} />

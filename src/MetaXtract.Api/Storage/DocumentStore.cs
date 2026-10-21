@@ -145,6 +145,65 @@ public sealed class DocumentStore
         }
     }
 
+    /// <summary>
+    /// Deletes every file <see cref="ListFiles"/> shows (hidden and temp files stay), then empty subfolders. The
+    /// output folder itself is kept. Call through <see cref="Documentation.DocumentationGenerator.DeleteAllFilesAsync"/>
+    /// so it cannot overlap a generation run.
+    /// </summary>
+    public DeleteFilesResult DeleteAllFiles()
+    {
+        var result = DeleteFilesUnder(DirectoryPath, ListFiles().Select(f => f.Path), _logger);
+        Volatile.Write(ref _indexCache, null);
+        return result;
+    }
+
+    /// <summary>
+    /// Deletes files given as '/'-separated paths relative to <paramref name="directory"/> (each checked with
+    /// <see cref="ResolveFileUnder"/>), then removes subfolders left empty. A file that cannot be deleted is
+    /// reported in <see cref="DeleteFilesResult.Failed"/>; the others are still deleted.
+    /// </summary>
+    public static DeleteFilesResult DeleteFilesUnder(string directory, IEnumerable<string> relativePaths, ILogger logger)
+    {
+        var deleted = 0;
+        var failed = new List<string>();
+        foreach (var relative in relativePaths)
+        {
+            var full = ResolveFileUnder(directory, relative);
+            if (full is null)
+                continue;
+            try
+            {
+                File.Delete(full);
+                deleted++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning(ex, "Could not delete {File}", full);
+                failed.Add(relative);
+            }
+        }
+        if (Directory.Exists(directory))
+        {
+            // Deepest first, so a folder whose subfolders were all empty becomes empty too. Hidden folders stay.
+            foreach (var dir in Directory.EnumerateDirectories(directory, "*", SearchOption.AllDirectories)
+                         .Where(d => !Path.GetRelativePath(directory, d).Split(Path.DirectorySeparatorChar).Any(s => s.StartsWith('.')))
+                         .OrderByDescending(d => d.Length))
+            {
+                try
+                {
+                    if (!Directory.EnumerateFileSystemEntries(dir).Any())
+                        Directory.Delete(dir);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    logger.LogWarning(ex, "Could not remove folder {Folder}", dir);
+                }
+            }
+        }
+        logger.LogInformation("Deleted {Count} file(s) in {Directory}; {Failed} could not be deleted", deleted, directory, failed.Count);
+        return new DeleteFilesResult(deleted, failed);
+    }
+
     /// <summary>Lists generated files (relative paths with '/'), skipping in-progress temp files.</summary>
     public IReadOnlyList<GeneratedFileInfo> ListFiles()
     {
@@ -225,6 +284,9 @@ public sealed class DatabaseIndex
 }
 
 public sealed record GeneratedFileInfo(string Path, string Kind, long SizeBytes, DateTime LastModifiedUtc);
+
+/// <summary>Outcome of deleting all files of a folder: how many were deleted and the paths that could not be.</summary>
+public sealed record DeleteFilesResult(int Deleted, IReadOnlyList<string> Failed);
 
 public sealed class IndexMeta
 {

@@ -170,6 +170,13 @@ public sealed class AiDocumentation(
         }
     }
 
+    /// <summary>
+    /// Deletes every listed catalog file (Markdown and JSON; hidden and other files stay), then empty subfolders.
+    /// The caller checks that Generate-Docs is not running.
+    /// </summary>
+    public DeleteFilesResult DeleteCatalogFiles(ILogger logger) =>
+        DocumentStore.DeleteFilesUnder(CatalogPath, ListCatalogFiles().Select(f => f.Path), logger);
+
     /// <summary>Full path of a listed catalog file (Markdown or JSON only), or null; traversal is rejected.</summary>
     public string? GetCatalogFilePath(string relativePath) =>
         KindOf(relativePath) is null ? null : DocumentStore.ResolveFileUnder(CatalogPath, relativePath);

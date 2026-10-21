@@ -27,4 +27,19 @@ internal static class FileResults
         controller.Response.Headers[FileArchive.SkippedHeader] = skipped.ToString(CultureInfo.InvariantCulture);
         return controller.File(zip, "application/zip", downloadName);
     }
+
+    /// <summary>
+    /// Delete-all requests must repeat the database folder name (data\{database}), ignoring case and surrounding
+    /// spaces, so a stray request or click cannot empty a folder.
+    /// </summary>
+    public static bool ConfirmsDatabase(string? confirm, string databaseFolder) =>
+        !string.IsNullOrWhiteSpace(confirm) && string.Equals(confirm.Trim(), databaseFolder, StringComparison.OrdinalIgnoreCase);
+
+    public static ObjectResult ConfirmationRequired(this ControllerBase controller, string databaseFolder) => controller.Problem(
+        $"Type the database name '{databaseFolder}' to confirm. Nothing was deleted.",
+        statusCode: StatusCodes.Status400BadRequest, title: "Confirmation required");
+
+    /// <summary>200 with the counts; the paths that could not be deleted are listed (files stay where they are).</summary>
+    public static OkObjectResult Deleted(this ControllerBase controller, DeleteFilesResult result) =>
+        controller.Ok(new { deleted = result.Deleted, failed = result.Failed });
 }

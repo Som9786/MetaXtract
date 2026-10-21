@@ -310,6 +310,11 @@ h1 { font-size: var(--fs-4xl); line-height: 1.24; letter-spacing: -1px; margin: 
 .mini-foot button:hover:not(:disabled) { text-decoration: underline; }
 .mini-foot button[aria-busy="true"] { cursor: progress; }
 .mini-foot svg { height: 14px; width: 14px; }
+.mini-foot-actions { display: flex; align-items: center; gap: 16px; }
+.mini-foot button.danger { color: var(--red); }
+.btn.danger { background: var(--red); color: #fff; }
+.btn.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--red) 85%, #000); }
+:root.dark .btn.danger { color: #1a0d10; }
 .icon-btn.is-busy { animation: pulse 1.2s ease-in-out infinite; cursor: progress; }
 
 /* ---- Sign-in ---- */
@@ -375,7 +380,10 @@ h1 { font-size: var(--fs-4xl); line-height: 1.24; letter-spacing: -1px; margin: 
 .picker-paste-foot .muted-text { margin: 0; }
 .picker-note { margin: 10px 2px 0; }
 
-/* ---- Snapshot options (Generate snapshot) ---- */
+/* ---- Snapshot options (Configuration popup; summary line on the Generate card) ---- */
+.run-mode { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 0 20px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface2); font-size: var(--fs-base); }
+.run-mode.is-warn { background: var(--ambersoft); border-color: var(--amberline); color: var(--amber); }
+.run-mode .text-action svg { width: 14px; height: 14px; }
 .run-options { margin: 0 0 20px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface2); min-width: 0; }
 .run-options legend { padding: 0 6px; font-size: var(--fs-base); font-weight: var(--fw-bold); color: var(--muted); }
 .run-option { display: flex; align-items: flex-start; gap: 10px; padding: 6px 2px; cursor: pointer; font-size: var(--fs-md); }

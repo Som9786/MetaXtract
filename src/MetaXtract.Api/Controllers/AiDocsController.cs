@@ -117,6 +117,29 @@ public sealed class AiDocsController(AiDocumentation aiDocs, DocumentStore store
             Storage.FileArchive.NameFor(aiDocs.DatabaseFolder, aiDocs.CatalogPath), ct);
     }
 
+    /// <summary>Deletes all AI documentation files (data\{database}\catalog). The snapshot files are not touched.</summary>
+    /// <remarks>
+    /// Requires role MetaXtract.Generator and <paramref name="confirm"/> = the database folder name. Refused (409)
+    /// while Generate-Docs is running. Only Markdown and JSON files are deleted; the folder itself is kept.
+    /// </remarks>
+    [HttpDelete("files")]
+    [Authorize(Policy = AuthPolicies.Generate)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public IActionResult DeleteAllFiles([FromQuery] string? confirm, [FromServices] ILogger<AiDocsController> logger)
+    {
+        if (!FileResults.ConfirmsDatabase(confirm, aiDocs.DatabaseFolder))
+            return this.ConfirmationRequired(aiDocs.DatabaseFolder);
+        if (aiDocs.ReadLastRun()?.Status == "running")
+            return Problem("Generate-Docs is running. Wait until it finishes or stop it, then delete. Nothing was deleted.",
+                statusCode: StatusCodes.Status409Conflict, title: "Generate-Docs is running");
+
+        var result = aiDocs.DeleteCatalogFiles(logger);
+        logger.LogWarning("{User} deleted all AI documentation files: {Deleted} deleted, {Failed} failed", User.Identity?.Name, result.Deleted, result.Failed.Count);
+        return this.Deleted(result);
+    }
+
     /// <summary>Path of a catalog file inside the zip: everything sits in a catalog/ folder.</summary>
     public static string CatalogEntryName(string relativePath) => "catalog/" + relativePath;
 

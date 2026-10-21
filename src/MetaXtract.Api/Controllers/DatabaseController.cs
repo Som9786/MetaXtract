@@ -147,6 +147,33 @@ public sealed class DatabaseController(
             Storage.FileArchive.NameFor(store.DatabaseFolder, store.DirectoryPath), ct);
     }
 
+    /// <summary>Deletes all snapshot files (data\{database}\extracted). The AI catalog is not touched.</summary>
+    /// <remarks>
+    /// Requires role MetaXtract.Generator and <paramref name="confirm"/> = the database folder name. Refused (409)
+    /// while a snapshot is being generated. Hidden and temp files stay; the folder itself is kept.
+    /// </remarks>
+    [HttpDelete("files")]
+    [Authorize(Policy = AuthPolicies.Generate)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> DeleteAllFiles([FromQuery] string? confirm, CancellationToken ct)
+    {
+        if (!FileResults.ConfirmsDatabase(confirm, store.DatabaseFolder))
+            return this.ConfirmationRequired(store.DatabaseFolder);
+        try
+        {
+            var result = await generator.DeleteAllFilesAsync(ct);
+            logger.LogWarning("{User} deleted all snapshot files: {Deleted} deleted, {Failed} failed", User.Identity?.Name, result.Deleted, result.Failed.Count);
+            return this.Deleted(result);
+        }
+        catch (GenerationInProgressException)
+        {
+            return Problem("A snapshot is being generated. Wait until it finishes, then delete. Nothing was deleted.",
+                statusCode: StatusCodes.Status409Conflict, title: "Generation in progress");
+        }
+    }
+
     private static bool IsSampleData(string path) => path.EndsWith(".data.json", StringComparison.OrdinalIgnoreCase);
 
     private static string? ContentTypeOf(string path) => Path.GetExtension(path).ToLowerInvariant() switch

@@ -78,6 +78,12 @@ export interface AvailableTables {
   tables: AvailableTable[];
 }
 
+/** Result of deleting all files of a folder; `failed` lists the paths that could not be deleted. */
+export interface DeleteResult {
+  deleted: number;
+  failed: string[];
+}
+
 export interface GeneratedFile {
   path: string;
   kind: 'database' | 'tableSchema' | 'tableData' | 'markdown' | 'aiDocument' | 'uiData' | 'other';
@@ -271,6 +277,12 @@ export const api = {
       post({ ...(tables?.length ? { tables } : {}), ...options }),
       'Your account is not allowed to generate snapshots.',
     ),
+  /** Deletes all snapshot files; `confirm` must be the database folder name. Needs the Generator permission. */
+  deleteFiles: (confirm: string) =>
+    request<DeleteResult>(`/api/database/files?confirm=${encodeURIComponent(confirm)}`, { method: 'DELETE' }, 'Your account is not allowed to delete files.'),
+  /** Deletes all AI documentation files; `confirm` must be the database folder name. Needs the Generator permission. */
+  deleteAiFiles: (confirm: string) =>
+    request<DeleteResult>(`/api/ai-docs/files?confirm=${encodeURIComponent(confirm)}`, { method: 'DELETE' }, 'Your account is not allowed to delete files.'),
   /** Tables that can be generated, read live from the database catalog (needs the Generator permission). */
   availableTables: () => request<AvailableTables>('/api/database/tables/available', undefined, 'Your account is not allowed to generate snapshots.'),
   /** One generated file as a blob; sample-data files need the DataReader permission. */

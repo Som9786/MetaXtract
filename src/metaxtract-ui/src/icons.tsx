@@ -18,6 +18,7 @@ const PATHS = {
     </>
   ),
   play: <path d="M7 4l13 8-13 8V4z" />,
+  trash: <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />,
   file: (
     <>
       <path d="M6 3h8l5 5v13H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />

@@ -130,6 +130,40 @@ public sealed class GenerationModeTests : IDisposable
     }
 
     [Fact]
+    public async Task Delete_all_removes_listed_files_and_empty_folders_but_keeps_hidden_and_temp_files()
+    {
+        await Generator().GenerateAsync(CancellationToken.None);
+        Directory.CreateDirectory(Path.Combine(Output, "generated", "tables"));
+        File.WriteAllText(Path.Combine(Output, "generated", "tables", "notes.md"), "# notes");
+        Directory.CreateDirectory(Path.Combine(Output, ".hidden"));
+        File.WriteAllText(Path.Combine(Output, ".hidden", "keep.json"), "{}");
+        File.WriteAllText(Path.Combine(Output, ".dbo.Orders.json.tmp"), "{}");
+
+        var result = await Generator().DeleteAllFilesAsync(CancellationToken.None);
+
+        Assert.Equal(6, result.Deleted); // database.json, 2 schema files, 2 data files, notes.md
+        Assert.Empty(result.Failed);
+        Assert.False(File.Exists(Path.Combine(Output, "database.json")));
+        Assert.False(Directory.Exists(Path.Combine(Output, "generated")));
+        Assert.True(File.Exists(Path.Combine(Output, ".hidden", "keep.json")));
+        Assert.True(File.Exists(Path.Combine(Output, ".dbo.Orders.json.tmp")));
+        Assert.True(Directory.Exists(Output));
+    }
+
+    [Fact]
+    public void Delete_files_under_ignores_paths_outside_the_folder()
+    {
+        Directory.CreateDirectory(Output);
+        var outside = Path.Combine(_root, "outside.json");
+        File.WriteAllText(outside, "{}");
+
+        var result = DocumentStore.DeleteFilesUnder(Output, ["../outside.json", outside, ".hidden/x.json"], NullLogger.Instance);
+
+        Assert.Equal(0, result.Deleted);
+        Assert.True(File.Exists(outside));
+    }
+
+    [Fact]
     public async Task Schema_only_run_always_scrubs_free_text()
     {
         var result = await Generator(schemaOnly: true, sanitize: false).GenerateAsync(CancellationToken.None);

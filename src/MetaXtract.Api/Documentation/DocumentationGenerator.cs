@@ -116,6 +116,22 @@ public sealed class DocumentationGenerator(
 
     public Task<GenerationResult> GenerateAsync(CancellationToken ct) => GenerateAsync(null, null, ct);
 
+    /// <summary>Deletes all snapshot files. Takes the generation lock, so it never runs while a snapshot is written.</summary>
+    /// <exception cref="GenerationInProgressException">A generation run is in progress.</exception>
+    public async Task<DeleteFilesResult> DeleteAllFilesAsync(CancellationToken ct)
+    {
+        if (!await _gate.WaitAsync(0, ct))
+            throw new GenerationInProgressException();
+        try
+        {
+            return store.DeleteAllFiles();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     /// <summary>
     /// Tables that can be documented, read from the database catalog (read-only; nothing is written). Row counts
     /// are catalog counts or estimates: no COUNT(*) runs here, even with Database:ExactRowCounts.

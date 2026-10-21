@@ -246,6 +246,8 @@ MetaXtract has one account for its sign-in page, set in `appsettings.json`. Ther
 | GET | `/api/database/files` | signed in | Files in the output directory |
 | GET | `/api/database/files/content?path=` | signed in; `*.data.json` needs View sample data | One generated file (JSON or Markdown, subfolders allowed) |
 | GET | `/api/database/files/archive` | signed in | All generated files as a zip; sample-data files only with View sample data (count left out in `X-MetaXtract-Skipped`) |
+| DELETE | `/api/database/files?confirm={database}` | Generate permission | Deletes all snapshot files (hidden and temp files and the folder itself stay). `confirm` must be the database folder name; `400` otherwise, `409` while a snapshot runs. Returns `{ deleted, failed }`. The page's **Delete all** asks you to type the name. |
+| DELETE | `/api/ai-docs/files?confirm={database}` | Generate permission | Deletes all AI catalog files (Markdown and JSON), the same way; `409` while Generate-Docs runs |
 | GET | `/api/database/configuration` | signed in | Effective settings: connection (server, database, authentication, encryption; never passwords), extraction, sampling, sanitization, security, output folder |
 | GET | `/api/ai-docs` | signed in | AI documentation status: catalog files and time, out of date compared with the snapshot, installed AI agents, Generate-Docs path. Never runs an agent. |
 | GET | `/api/ai-docs/prompt` | signed in | `prompt.md` (Markdown) |
